@@ -21,6 +21,8 @@ class Origin {
   );
   String? etag = '"same-object"';
   int delayMs = 20;
+  int metadataDelayMs = 0;
+  int bytesPerSecond = 0;
   bool ignoreRange = false;
   bool wrongRange = false;
   bool failChunks = false;
@@ -59,6 +61,9 @@ class Origin {
             ? data.length - 1
             : min(data.length - 1, int.parse(m[2]!));
         final metadata = start == 0 && end == 0;
+        if (metadata && metadataDelayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: metadataDelayMs));
+        }
         if (!metadata) {
           active++;
           totalActive++;
@@ -95,6 +100,14 @@ class Origin {
             final socket = await response.detachSocket();
             socket.destroy();
           } else {
+            if (bytesPerSecond > 0 && !metadata) {
+              await Future<void>.delayed(
+                Duration(
+                  microseconds: ((end - start + 1) * 1000000 / bytesPerSecond)
+                      .ceil(),
+                ),
+              );
+            }
             response.add(Uint8List.sublistView(data, start, end + 1));
             await response.close();
           }
@@ -399,6 +412,84 @@ Future<void> main() async {
       check(rejected, '$mode must not be returned as successful media');
     }
     print('PASS wrong Range, changed validator, truncated body rejection');
+    final startup = await origin()
+      ..delayMs = 0;
+    final sample = await const CdnProbe().measure(
+      startup.url,
+      sampleBytes: 16384,
+    );
+    check(sample?.sample != null, 'valid range retains startup bytes');
+    final optimized = PlaybackRangeProxy();
+    transports.add(optimized);
+    final countBefore = startup.queries.length;
+    final cachedUrl = await optimized.add(
+      startup.url,
+      initialSample: sample!.sample,
+    );
+    check(
+      startup.queries.length == countBefore,
+      'sample skips duplicate metadata request',
+    );
+    var cachedRead = await read(cachedUrl, range: 'bytes=0-99');
+    sameBytes(
+      cachedRead.$2,
+      startup.data.sublist(0, 100),
+      'sample data reused',
+    );
+    check(
+      !startup.requested.skip(1).contains(0),
+      'sample prefix is not downloaded twice',
+    );
+    cachedRead = await read(cachedUrl, range: 'bytes=16000-900000');
+    sameBytes(
+      cachedRead.$2,
+      startup.data.sublist(16000, 900001),
+      'small/large boundary with short sample',
+    );
+    cachedRead = await read(cachedUrl, range: 'bytes=500000-520000');
+    sameBytes(
+      cachedRead.$2,
+      startup.data.sublist(500000, 520001),
+      'seek at adaptive chunk boundary',
+    );
+
+    final stalledBackup = await origin()
+      ..metadataDelayMs = 1200;
+    final nonblocking = transport();
+    final watch = Stopwatch()..start();
+    final primaryUrl = await nonblocking.add(
+      startup.url,
+      alternatives: {stalledBackup.url: 9999999},
+    );
+    await read(primaryUrl, range: 'bytes=0-99');
+    check(
+      watch.elapsedMilliseconds < 700,
+      'slow backup must not gate first data',
+    );
+    nonblocking.close(); // Also cancel a pending backup identity check.
+
+    final limited = await origin()
+      ..delayMs = 0
+      ..bytesPerSecond = 512 * 1024;
+    final baselineWatch = Stopwatch()..start();
+    await read(limited.url, range: 'bytes=0-524287');
+    final baselineTime = baselineWatch.elapsedMilliseconds;
+    final small = PlaybackRangeProxy();
+    transports.add(small);
+    final smallUrl = await small.add(limited.url);
+    final smallWatch = Stopwatch()..start();
+    await read(smallUrl, range: 'bytes=0-99');
+    final smallTime = smallWatch.elapsedMilliseconds;
+    check(
+      smallTime * 3 < baselineTime,
+      'startup block reduces first-data delay',
+    );
+    print(
+      'PASS startup prefix reuse, adaptive boundaries, nonblocking backup validation',
+    );
+    print(
+      'PASS controlled 512 KiB/s first-data benchmark: 512 KiB gate=${baselineTime}ms; small block=${smallTime}ms',
+    );
     print('ALL PLAYBACK TRANSPORT CHECKS PASSED');
   } finally {
     for (final proxy in transports) {

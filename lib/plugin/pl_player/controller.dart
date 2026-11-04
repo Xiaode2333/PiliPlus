@@ -1,4 +1,4 @@
-import 'dart:async' show StreamSubscription, Timer;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 import 'dart:convert' show ascii, utf8;
 import 'dart:io' show Platform;
 import 'dart:math' show max, min;
@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
+import 'package:PiliPlus/utils/playback/startup_trace.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
@@ -885,11 +886,43 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     player.setMediaHeader(userAgent: BrowserUa.pc, referer: HttpString.baseUrl);
 
-    _startListeners(player);
-
     return player;
   }
 
+  Future<Player?>? _preparingPlayer;
+
+  /// Initializes mpv and the video surface while the play-URL API is in flight.
+  /// No media is opened and no playback listeners are attached before setDataSource.
+  Future<void> preparePlayer() async {
+    if (!Platform.isWindows && !Platform.isAndroid) return;
+    try {
+      await _ensurePlayer();
+    } catch (error) {
+      if (kDebugMode) debugPrint('Player preparation failed: $error');
+    }
+  }
+
+  Future<Player?> _ensurePlayer() async {
+    if (_playerCount == 0) return null;
+    if (_videoPlayerController != null) return _videoPlayerController;
+    return _preparingPlayer ??= _preparePlayer().whenComplete(() {
+      _preparingPlayer = null;
+    });
+  }
+
+  Future<Player?> _preparePlayer() async {
+    final player = await _initPlayer();
+    if (_playerCount == 0 || !identical(_instance, this)) {
+      unawaited(player.dispose());
+      _videoController = null;
+      return null;
+    }
+    return _videoPlayerController = player;
+  }
+
+  bool _shaderPrepared = false;
+  PlaybackStartupTrace? _startupTrace;
+  Duration _startupPosition = Duration.zero;
   PlaybackRangeProxy? _rangeProxy;
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
@@ -905,21 +938,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _heartDuration = 0;
     danmakuController?.clear();
 
-    var player = _videoPlayerController;
-
-    if (player == null) {
-      player = await _initPlayer();
-      if (_playerCount == 0) {
-        _removeListeners();
-        player.dispose();
-        player = null;
-        _videoController = null;
-        return;
-      }
-      _videoPlayerController = player;
-      if (isAnim && superResolutionType.value != .disable) {
-        await setShader();
-      }
+    _startupTrace = null;
+    final trace = dataSource is NetworkSource ? dataSource.startupTrace : null;
+    final player = await _ensurePlayer();
+    trace?.mark('player_ready');
+    if (player == null) return;
+    if (_subscriptions == null) _startListeners(player);
+    if (!_shaderPrepared) {
+      _shaderPrepared = true;
+      if (isAnim && superResolutionType.value != .disable) await setShader();
     }
 
     _rangeProxy?.close();
@@ -937,18 +964,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         proxy: VideoUtils.playbackProxy,
       );
       _rangeProxy = transport;
-      video = await transport.add(video, alternatives: dataSource.videoOrigins);
-      if (audio != null && audio.isNotEmpty) {
-        audio = await transport.add(
-          audio,
-          alternatives: dataSource.audioOrigins,
-        );
-      }
+      final sources = await Future.wait([
+        transport.add(
+          video,
+          alternatives: dataSource.videoOrigins,
+          initialSample: dataSource.videoSample,
+        ),
+        if (audio != null && audio.isNotEmpty)
+          transport.add(
+            audio,
+            alternatives: dataSource.audioOrigins,
+            initialSample: dataSource.audioSample,
+          ),
+      ]);
+      video = sources.first;
+      if (sources.length > 1) audio = sources[1];
       if (_playerCount == 0) {
         transport.close();
         return;
       }
     }
+    trace?.mark('transport_ready');
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
@@ -956,6 +992,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ...liveBuffer
       else
         ...buffer,
+      if (!isLive &&
+          dataSource is NetworkSource &&
+          (Platform.isWindows || Platform.isAndroid)) ...{
+        // Startup must not wait for the forward-cache target. Keep normal
+        // rebuffering enabled when the stream subsequently runs out of data.
+        'cache-pause-initial': 'no',
+      },
       if (accelerate) ...{
         'cache-secs': max(
           60.0,
@@ -988,6 +1031,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     assert(!isLive || seekTo == null);
+    trace?.mark('open_requested');
     await player.open(
       Media(
         video,
@@ -996,6 +1040,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
       play: false,
     );
+    trace?.mark('open_dispatched');
+    _startupPosition = seekTo ?? Duration.zero;
+    _startupTrace = trace;
   }
 
   Future<void>? refreshPlayer() {
@@ -1024,6 +1071,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     // 自动播放
     if (_autoPlay) {
+      _startupTrace?.mark('play_requested');
       playIfExists();
     }
   }
@@ -1117,6 +1165,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
+        if (_autoPlay && position > _startupPosition) _startupTrace?.finish();
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {

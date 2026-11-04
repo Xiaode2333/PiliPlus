@@ -1,12 +1,16 @@
+import 'dart:async';
+
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart'
-    show AudioItem, VideoItem, FormatItem;
+    show AudioItem, VideoItem, FormatItem, PlayUrlModel;
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/playback/cdn_probe.dart';
+import 'package:PiliPlus/utils/playback/cdn_history.dart';
+import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
@@ -112,13 +116,40 @@ abstract final class VideoUtils {
               .toString();
   }
 
-  static String? _lastAutoHost;
-  static final _measuredOrigins = <String, double>{};
+  static const _historyKey = 'playbackCdnHistoryV1';
+  static final _startupSamples = <String, CdnMediaSample>{};
+  static CdnMediaSample? takeCdnSample(String? url) =>
+      _startupSamples.remove(url);
+  static CdnHistory? _history;
+  static CdnHistory get _cdnHistory => _history ??= CdnHistory(
+    data: GStorage.localCache.get(_historyKey),
+  );
 
-  static Map<String, double> measuredCdnOrigins(Iterable<String> urls) => {
-    for (final url in _cdnCandidates(urls.toList()))
-      if (_measuredOrigins.containsKey(url)) url: _measuredOrigins[url]!,
-  };
+  static void _saveCdnHistory() {
+    // Hive updates its in-memory value immediately; disk I/O stays off the
+    // playback startup path. A cache write failure must not stop a video.
+    unawaited(
+      GStorage.localCache.put(_historyKey, _cdnHistory.toData()).catchError(
+        (Object error) {
+          if (kDebugMode) debugPrint('CDN history write failed: $error');
+        },
+      ),
+    );
+  }
+
+  static void recordCdnMeasurement(CdnMeasurement result) {
+    _cdnHistory.record(result, proxy: playbackProxy);
+    _saveCdnHistory();
+  }
+
+  static Map<String, double> measuredCdnOrigins(
+    Iterable<String> urls, {
+    bool isAudio = false,
+  }) => _cdnHistory.scores(
+    _cdnCandidates(urls.toList(), isAudio: isAudio),
+    isAudio: isAudio,
+    proxy: playbackProxy,
+  );
 
   static Set<String> _cdnCandidates(
     List<String> source, {
@@ -153,29 +184,27 @@ abstract final class VideoUtils {
     // Keep signed API alternatives byte-for-byte. Generated mirrors use the
     // existing replacement rules; Akamai is never fabricated from another host.
     final candidates = _cdnCandidates(source, isAudio: isAudio);
-    final ordered = candidates.toList();
-    if (_lastAutoHost != null) {
-      ordered.sort(
-        (a, b) => (Uri.tryParse(b)?.host == _lastAutoHost ? 1 : 0).compareTo(
-          Uri.tryParse(a)?.host == _lastAutoHost ? 1 : 0,
-        ),
-      );
+    final proxy = playbackProxy;
+    final selector = CachedCdnSelector(
+      _cdnHistory,
+      CdnProbe(
+        headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
+        proxy: proxy,
+      ),
+    );
+    final selected = await selector.select(
+      candidates,
+      fallback: fallback,
+      isAudio: isAudio,
+      proxy: proxy,
+    );
+    if (selector.selectedMeasurement?.sample case final sample?) {
+      _startupSamples[selected] = sample;
+      while (_startupSamples.length > 8) {
+        _startupSamples.remove(_startupSamples.keys.first);
+      }
     }
-    final selected =
-        await CdnProbe(
-          headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
-          proxy: playbackProxy,
-        ).select(
-          ordered,
-          fallback: fallback,
-          onMeasured: (result) {
-            _measuredOrigins[result.url] = result.bytesPerSecond;
-            while (_measuredOrigins.length > 128) {
-              _measuredOrigins.remove(_measuredOrigins.keys.first);
-            }
-          },
-        );
-    if (!isAudio) _lastAutoHost = Uri.tryParse(selected)?.host;
+    _saveCdnHistory();
     return selected;
   }
 
@@ -206,6 +235,19 @@ abstract final class VideoUtils {
       }
     }
     return VideoDecodeFormatType.fromString(codecs.first);
+  }
+
+  static int? missingPreferredVideoQuality(PlayUrlModel data, int preferred) {
+    final accepted = data.acceptQuality;
+    final videos = data.dash?.video;
+    if (accepted == null ||
+        accepted.isEmpty ||
+        videos == null ||
+        videos.isEmpty) {
+      return null;
+    }
+    final desired = accepted.findTargetMedia((value) => value, preferred);
+    return videos.any((video) => video.id == desired) ? null : desired;
   }
 
   static int _findAvailableVideoQuality(

@@ -45,9 +45,9 @@ jobs:
             "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
       - name: Build signed APKs
         run: >-
-          flutter build apk --release --split-per-abi --build-name=2.2.0-cdn.2
-          --build-number=2026110302 --dart-define=pili.name=2.2.0-cdn.2
-          --dart-define=pili.code=2026110302 --dart-define=pili.hash=$GITHUB_SHA
+          flutter build apk --release --split-per-abi --build-name=2.2.0-cdn.3
+          --build-number=2026110401 --dart-define=pili.name=2.2.0-cdn.3
+          --dart-define=pili.code=2026110401 --dart-define=pili.hash=$GITHUB_SHA
           --dart-define=pili.time=$(date +%s) --no-pub
       - name: Verify APK signatures and package identity
         run: |

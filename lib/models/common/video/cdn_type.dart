@@ -25,7 +25,7 @@ enum CDNService {
   cosov('cosov（腾讯云海外）', 'upos-sz-mirrorcosov.bilivideo.com'),
   hwov('hwov（华为云海外）', 'upos-sz-mirrorhwov.bilivideo.com'),
   hk_bcache('hk_bcache（Bilibili海外）', 'cn-hk-eq-bcache-01.bilivideo.com'),
-  auto('自动选择（按当前视频测速）');
+  auto('自动选择（复用近期测速）');
 
   final String desc;
   final String? host;

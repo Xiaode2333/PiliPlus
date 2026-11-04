@@ -28,6 +28,35 @@ PlayUrlModel _playUrl(List<VideoQuality> videoIds) => PlayUrlModel.fromJson({
 });
 
 void main() {
+  test(
+    'available preferred quality does not wait for unrelated missing tiers',
+    () {
+      final data = _playUrl([VideoQuality.dolbyVision, VideoQuality.high1080])
+        ..acceptQuality = [126, 120, 116, 80, 64, 32];
+      expect(VideoUtils.missingPreferredVideoQuality(data, 80), isNull);
+      expect(data.dash!.video!.any((video) => video.id == 64), isFalse);
+    },
+  );
+  test(
+    'only the missing supported preferred tier requires a blocking request',
+    () {
+      final data = _playUrl([VideoQuality.dolbyVision, VideoQuality.high1080])
+        ..acceptQuality = [126, 120, 116, 80, 64, 32];
+      expect(VideoUtils.missingPreferredVideoQuality(data, 64), 64);
+      expect(VideoUtils.missingPreferredVideoQuality(data, 70), 64);
+      expect(VideoUtils.missingPreferredVideoQuality(data, 10), 32);
+    },
+  );
+  test(
+    'absent or empty advertised qualities do not trigger extra requests',
+    () {
+      final data = _playUrl([VideoQuality.high1080])..acceptQuality = [];
+      expect(VideoUtils.missingPreferredVideoQuality(data, 80), isNull);
+      data.acceptQuality = null;
+      expect(VideoUtils.missingPreferredVideoQuality(data, 80), isNull);
+    },
+  );
+
   test('find target quality', () {
     final playUrl = _playUrl(VideoQuality.values);
     final dash = playUrl.dash!;

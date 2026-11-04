@@ -3,6 +3,10 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+// This transport also runs in the standalone network verification tool.
+// ignore: always_use_package_imports
+import 'cdn_probe.dart';
+
 /// Per-player loopback transport. The player chooses the playback position;
 /// byte windows follow its Range requests, so VBR time/byte guesses are unnecessary.
 /// Alternate origins must have the same path, length and strong ETag before
@@ -36,6 +40,7 @@ class PlaybackRangeProxy {
   Future<String> add(
     String url, {
     Map<String, double> alternatives = const {},
+    CdnMediaSample? initialSample,
   }) async {
     final uri = Uri.tryParse(url);
     if (_closed ||
@@ -43,11 +48,21 @@ class PlaybackRangeProxy {
         (uri.scheme != 'https' && uri.scheme != 'http')) {
       return url;
     }
+    final sample = initialSample;
+    final reusable =
+        sample != null &&
+        sample.url == url &&
+        sample.bytes.isNotEmpty &&
+        sample.bytes.length <= min(64 * 1024, chunkSize) &&
+        sample.totalLength >= sample.bytes.length &&
+        DateTime.now().difference(sample.measuredAt) >= Duration.zero &&
+        DateTime.now().difference(sample.measuredAt) <
+            const Duration(seconds: 10);
     final resource = _RangeResource(this, uri, {
       for (final entry in alternatives.entries)
         if (Uri.tryParse(entry.key) case final parsed?)
           parsed.toString(): entry.value,
-    });
+    }, reusable ? sample : null);
     if (!await resource.initialize() || _closed) {
       resource.close();
       return url;
@@ -175,7 +190,15 @@ class _RangeOrigin {
     if (owner.proxy != null) client.findProxy = (_) => owner.proxy!;
   }
 
-  Future<bool> initialize() async {
+  Future<bool> initialize([CdnMediaSample? sample]) async {
+    if (sample != null) {
+      length = sample.totalLength;
+      contentType = sample.contentType;
+      final tag = sample.etag;
+      etag = tag != null && !tag.startsWith('W/') ? tag : null;
+      lastModified = sample.lastModified;
+      return true;
+    }
     HttpClientRequest? request;
     final timer = Timer(
       const Duration(seconds: 2),
@@ -220,13 +243,16 @@ class _RangeResource {
   final PlaybackRangeProxy owner;
   final Uri uri;
   final Map<String, double> alternatives;
+  final CdnMediaSample? initialSample;
   final origins = <_RangeOrigin>[];
+  final _pendingOrigins = <_RangeOrigin>{};
+  Future<void>? _checkingAlternatives;
   final cache = <int, Uint8List>{};
   final jobs = <int, _ChunkJob>{};
   int window = 0;
   bool closed = false;
 
-  _RangeResource(this.owner, this.uri, this.alternatives);
+  _RangeResource(this.owner, this.uri, this.alternatives, this.initialSample);
 
   _RangeOrigin get primary => origins.first;
   int get length => primary.length;
@@ -239,19 +265,27 @@ class _RangeResource {
       alternatives[uri.toString()] ?? 1024 * 1024,
     );
     origins.add(first);
-    if (!await first.initialize() || closed) return false;
-    if (first.etag == null) return true;
+    if (!await first.initialize(initialSample) || closed) return false;
+    if (initialSample case final sample?) cache[0] = sample.bytes;
+    return !closed;
+  }
+
+  Future<void> _checkAlternatives() async {
+    final first = primary;
+    if (closed || first.etag == null) return;
     final ranked =
         alternatives.entries.where((e) => e.key != uri.toString()).toList()
           ..sort((a, b) => b.value.compareTo(a.value));
-    // Only the two fastest eligible alternatives are retained. Metadata checks
-    // run concurrently; the chunk scheduler still has one shared connection cap.
+    // Validate in the background after the player starts reading. A dead
+    // backup cannot hold up opening or delivering data from the primary.
     await Future.wait(
       ranked.where((e) => Uri.tryParse(e.key)?.path == uri.path).take(2).map((
         entry,
       ) async {
         final other = _RangeOrigin(owner, Uri.parse(entry.key), entry.value);
+        _pendingOrigins.add(other);
         final valid = await other.initialize();
+        _pendingOrigins.remove(other);
         if (!closed &&
             valid &&
             other.length == length &&
@@ -262,8 +296,29 @@ class _RangeResource {
         }
       }),
     );
-    return !closed;
   }
+
+  // Read the MP4 header and first media packets in small validated blocks;
+  // larger steady-state blocks must not gate the first decoded frame.
+  int get _smallSize => min(64 * 1024, owner.chunkSize);
+  int get _prefixSize => initialSample?.bytes.length ?? _smallSize;
+  int get _smallBlocks => owner.chunkSize > _smallSize ? 8 : 1;
+  int get _smallEnd => _prefixSize + (_smallBlocks - 1) * _smallSize;
+  int _blockStart(int index) => index == 0
+      ? 0
+      : index < _smallBlocks
+      ? _prefixSize + (index - 1) * _smallSize
+      : _smallEnd + (index - _smallBlocks) * owner.chunkSize;
+  int _blockIndex(int offset) => offset < _prefixSize
+      ? 0
+      : offset < _smallEnd
+      ? 1 + (offset - _prefixSize) ~/ _smallSize
+      : _smallBlocks + (offset - _smallEnd) ~/ owner.chunkSize;
+  int _blockSize(int index) => index == 0
+      ? _prefixSize
+      : index < _smallBlocks
+      ? _smallSize
+      : owner.chunkSize;
 
   _RangeOrigin _chooseOrigin() {
     final now = DateTime.now();
@@ -353,14 +408,14 @@ class _RangeResource {
       ),
     );
     for (var offset = start; offset <= end && !closed && !disconnected;) {
-      final index = offset ~/ owner.chunkSize;
-      _moveWindow(index, end ~/ owner.chunkSize);
+      final index = _blockIndex(offset);
+      _moveWindow(index, _blockIndex(end));
       final data = await _chunk(index);
       if (data == null || closed) {
         throw const HttpException('Range download failed');
       }
       if (disconnected) break;
-      final from = offset % owner.chunkSize;
+      final from = offset - _blockStart(index);
       final count = min(data.length - from, end - offset + 1);
       response.add(Uint8List.sublistView(data, from, from + count));
       await response.flush();
@@ -391,6 +446,7 @@ class _RangeResource {
   }
 
   Future<Uint8List?> _chunk(int index) {
+    _checkingAlternatives ??= _checkAlternatives();
     final hit = cache.remove(index);
     if (hit != null) {
       cache[index] = hit;
@@ -414,7 +470,13 @@ class _RangeResource {
       try {
         data = await _download(job);
         break;
-      } catch (_) {}
+      } catch (_) {
+        // A failing primary may need the pending identity check before retry.
+        // Only the error path waits for backups; successful reads never do.
+        if (attempt == 0 && !closed && !job.cancelled) {
+          await _checkingAlternatives;
+        }
+      }
     }
     if (data != null && !closed && !job.cancelled) {
       cache[job.index] = data;
@@ -429,8 +491,8 @@ class _RangeResource {
   }
 
   Future<Uint8List> _download(_ChunkJob job) async {
-    final start = job.index * owner.chunkSize;
-    final end = min(length - 1, start + owner.chunkSize - 1);
+    final start = _blockStart(job.index);
+    final end = min(length - 1, start + _blockSize(job.index) - 1);
     var timedOut = false;
     final timer = Timer(owner.timeout, () {
       timedOut = true;
@@ -497,8 +559,9 @@ class _RangeResource {
     }
     jobs.clear();
     cache.clear();
-    for (final origin in origins) {
+    for (final origin in [...origins, ..._pendingOrigins]) {
       origin.close();
     }
+    _pendingOrigins.clear();
   }
 }

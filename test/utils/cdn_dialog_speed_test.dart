@@ -90,6 +90,7 @@ void main() {
       MaterialApp(
         home: CdnSelectDialog(
           speedTestDio: dio,
+          onMeasurement: (_) {},
           sample: VideoItem(
             id: 80,
             quality: VideoQuality.high1080,

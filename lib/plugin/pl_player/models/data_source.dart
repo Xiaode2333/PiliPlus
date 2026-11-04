@@ -1,3 +1,5 @@
+import 'package:PiliPlus/utils/playback/startup_trace.dart';
+import 'package:PiliPlus/utils/playback/cdn_probe.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:path/path.dart' as path;
 
@@ -12,12 +14,18 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  final PlaybackStartupTrace? startupTrace;
+  final CdnMediaSample? videoSample;
+  final CdnMediaSample? audioSample;
   final Map<String, double> videoOrigins;
   final Map<String, double> audioOrigins;
 
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
+    this.startupTrace,
+    this.videoSample,
+    this.audioSample,
     this.videoOrigins = const {},
     this.audioOrigins = const {},
   });

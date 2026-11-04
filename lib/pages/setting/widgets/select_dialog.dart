@@ -9,6 +9,7 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:PiliPlus/utils/playback/cdn_probe.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
@@ -75,11 +76,14 @@ class CdnSelectDialog extends StatefulWidget {
   final BaseItem? sample;
   @visibleForTesting
   final Dio? speedTestDio;
+  @visibleForTesting
+  final void Function(CdnMeasurement)? onMeasurement;
 
   const CdnSelectDialog({
     super.key,
     this.sample,
     this.speedTestDio,
+    this.onMeasurement,
   });
 
   @override
@@ -115,7 +119,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
         (_) => ValueNotifier<String?>(null),
       );
       _tokens = List.generate(length, (_) => CancelToken());
-      _cdnResList[CDNService.auto.index].value = '播放时自动测速；失败时使用备用 URL';
+      _cdnResList[CDNService.auto.index].value = '优先复用近期测速，过期或失效时重新测速';
       _startSpeedTest();
     }
   }
@@ -249,6 +253,9 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     }
     if (_disposed || !mounted) return;
     if (downloaded == 0) throw TimeoutException('测速超时');
+    (widget.onMeasurement ?? VideoUtils.recordCdnMeasurement)(
+      CdnMeasurement(url, downloaded, watch.elapsed),
+    );
     _updateSpeedResult(index, downloaded, watch.elapsedMicroseconds);
   }
 

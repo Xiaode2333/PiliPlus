@@ -66,6 +66,7 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:PiliPlus/utils/playback/startup_trace.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
@@ -731,12 +732,18 @@ class VideoDetailController extends GetxController
   }
 
   int _playbackRequest = 0;
+  PlaybackStartupTrace? _startupTrace;
 
   Future<void> playerInit({
     bool? autoplay,
     bool autoFullScreenFlag = false,
   }) async {
     final request = ++_playbackRequest;
+    if (!isFileSource && (Platform.isWindows || Platform.isAndroid)) {
+      if (_startupTrace == null || _startupTrace!.complete) {
+        _startupTrace = PlaybackStartupTrace();
+      }
+    }
     if (!isFileSource &&
         data.dash != null &&
         VideoUtils.cdnService == CDNService.auto) {
@@ -758,6 +765,7 @@ class VideoDetailController extends GetxController
       videoUrl = selected.first;
       if (selected.length > 1) audioUrl = selected[1];
     }
+    _startupTrace?.mark('cdn_ready');
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
@@ -772,6 +780,9 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
+              videoSample: VideoUtils.takeCdnSample(videoUrl),
+              audioSample: VideoUtils.takeCdnSample(audioUrl),
+              startupTrace: _startupTrace,
               videoOrigins:
                   VideoUtils.cdnService == CDNService.auto && data.dash != null
                   ? VideoUtils.measuredCdnOrigins(firstVideo.playUrls)
@@ -788,6 +799,7 @@ class VideoDetailController extends GetxController
                             orElse: () => data.dash!.audio!.first,
                           )
                           .playUrls,
+                      isAudio: true,
                     )
                   : const {},
             ),
@@ -862,12 +874,18 @@ class VideoDetailController extends GetxController
     );
   }
 
-  Future<void> _supplementVideoQualities() async {
-    final quality = data.missingVideoQualityBelowHighest;
+  Future<void> _supplementVideoQualities(PlayUrlModel expected) async {
+    final quality = expected.missingVideoQualityBelowHighest;
     if (quality == -1) return;
-    final result = await _getVideoUrl(quality);
-    if (result case Success(:final response)) {
-      data.dash!.video!.merge(response.dash?.video);
+    try {
+      final result = await _getVideoUrl(quality);
+      // A response from the previous episode/language must not mutate a new one.
+      if (result case Success(:final response)
+          when !isClosed && identical(data, expected)) {
+        expected.dash!.video!.merge(response.dash?.video);
+      }
+    } catch (error) {
+      if (kDebugMode) debugPrint('Additional qualities unavailable: $error');
     }
   }
 
@@ -886,6 +904,9 @@ class VideoDetailController extends GetxController
       return;
     }
     isQuerying = true;
+    if (Platform.isWindows || Platform.isAndroid) {
+      _startupTrace = PlaybackStartupTrace();
+    }
     try {
       await _queryVideoUrl(fromReset, autoFullScreenFlag);
     } finally {
@@ -895,6 +916,9 @@ class VideoDetailController extends GetxController
 
   @pragma('vm:prefer-inline')
   Future<void> _queryVideoUrl(bool fromReset, bool autoFullScreenFlag) async {
+    if (_autoPlay.value || plPlayerController.preInitPlayer) {
+      unawaited(plPlayerController.preparePlayer());
+    }
     if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
       querySponsorBlock(bvid: bvid, cid: cid.value);
     }
@@ -912,12 +936,28 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
-    final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    // Request the user's actual quality first. Fetching the highest HDR tier
+    // used to require a second API call before opening an ordinary 1080p stream.
+    final result = await _getVideoUrl(plPlayerController.cacheVideoQa!);
+    _startupTrace?.mark('play_url_ready');
 
     if (result case Success(:final response)) {
       data = response;
-      if (data.dash != null) await _supplementVideoQualities();
+      // Only a missing *selected* quality may block startup. Other missing
+      // qualities are filled after the current stream has been opened.
+      final preferred = plPlayerController.cacheVideoQa!;
+      final desired = VideoUtils.missingPreferredVideoQuality(
+        response,
+        preferred,
+      );
+      if (desired != null) {
+        final extra = await _getVideoUrl(desired);
+        if (extra case Success(:final response)) {
+          data.dash!.video!.merge(response.dash?.video);
+        }
+      }
 
+      _startupTrace?.mark('quality_ready');
       languages.value = data.language?.items;
       currLang.value = data.curLanguage;
 
@@ -1022,6 +1062,7 @@ class VideoDetailController extends GetxController
         audioUrl = '';
       }
       await initPlayerIfNeeded(autoFullScreenFlag);
+      unawaited(_supplementVideoQualities(response));
     } else {
       _autoPlay.value = false;
       videoState.value = false;
