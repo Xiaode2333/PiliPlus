@@ -6,6 +6,9 @@ import 'package:PiliPlus/models/video/play/url.dart'
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/playback/cdn_probe.dart';
+import 'package:PiliPlus/http/browser_ua.dart';
+import 'package:PiliPlus/http/constants.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 abstract final class VideoUtils {
@@ -29,6 +32,11 @@ abstract final class VideoUtils {
     bool isAudio = false,
   }) {
     defaultCDNService ??= cdnService;
+    // Synchronous callers (downloads, casting, URL inspection) retain a usable
+    // fallback. Playback explicitly awaits resolveCdnUrl before opening media.
+    if (defaultCDNService == CDNService.auto) {
+      defaultCDNService = CDNService.backupUrl;
+    }
 
     if (defaultCDNService == CDNService.baseUrl) {
       return urls.first;
@@ -102,6 +110,73 @@ abstract final class VideoUtils {
         : Uri.parse(mcdnUpgcxcode)
               .replace(host: defaultCDNService.host ?? CDNService.ali.host)
               .toString();
+  }
+
+  static String? _lastAutoHost;
+  static final _measuredOrigins = <String, double>{};
+
+  static Map<String, double> measuredCdnOrigins(Iterable<String> urls) => {
+    for (final url in _cdnCandidates(urls.toList()))
+      if (_measuredOrigins.containsKey(url)) url: _measuredOrigins[url]!,
+  };
+
+  static Set<String> _cdnCandidates(
+    List<String> source, {
+    bool isAudio = false,
+  }) => {
+    ...source,
+    for (final service in CDNService.values)
+      if (service != CDNService.auto)
+        getCdnUrl(source, defaultCDNService: service, isAudio: isAudio),
+  };
+
+  static String? get playbackProxy {
+    final port = int.tryParse(Pref.systemProxyPort);
+    return Pref.enableSystemProxy &&
+            Pref.systemProxyHost.isNotEmpty &&
+            port != null &&
+            port > 0 &&
+            port <= 65535
+        ? 'PROXY ${Pref.systemProxyHost}:$port'
+        : null;
+  }
+
+  static Future<String> resolveCdnUrl(
+    Iterable<String> urls, {
+    bool isAudio = false,
+  }) async {
+    final source = urls.toList();
+    final fallback = getCdnUrl(source, isAudio: isAudio);
+    if (cdnService != CDNService.auto || (isAudio && disableAudioCDN)) {
+      return fallback;
+    }
+    // Keep signed API alternatives byte-for-byte. Generated mirrors use the
+    // existing replacement rules; Akamai is never fabricated from another host.
+    final candidates = _cdnCandidates(source, isAudio: isAudio);
+    final ordered = candidates.toList();
+    if (_lastAutoHost != null) {
+      ordered.sort(
+        (a, b) => (Uri.tryParse(b)?.host == _lastAutoHost ? 1 : 0).compareTo(
+          Uri.tryParse(a)?.host == _lastAutoHost ? 1 : 0,
+        ),
+      );
+    }
+    final selected =
+        await CdnProbe(
+          headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
+          proxy: playbackProxy,
+        ).select(
+          ordered,
+          fallback: fallback,
+          onMeasured: (result) {
+            _measuredOrigins[result.url] = result.bytesPerSecond;
+            while (_measuredOrigins.length > 128) {
+              _measuredOrigins.remove(_measuredOrigins.keys.first);
+            }
+          },
+        );
+    if (!isAudio) _lastAutoHost = Uri.tryParse(selected)?.host;
+    return selected;
   }
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {

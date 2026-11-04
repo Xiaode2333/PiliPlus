@@ -49,6 +49,8 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:PiliPlus/utils/playback/range_proxy.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
@@ -888,6 +890,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return player;
   }
 
+  PlaybackRangeProxy? _rangeProxy;
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
 
@@ -919,6 +922,33 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
     }
 
+    _rangeProxy?.close();
+    _rangeProxy = null;
+    String video = dataSource.videoSource;
+    String? audio = dataSource.audioSource;
+    final accelerate =
+        Platform.isWindows &&
+        !isLive &&
+        dataSource is NetworkSource &&
+        Pref.playbackAcceleration;
+    if (accelerate) {
+      final transport = PlaybackRangeProxy(
+        headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
+        proxy: VideoUtils.playbackProxy,
+      );
+      _rangeProxy = transport;
+      video = await transport.add(video, alternatives: dataSource.videoOrigins);
+      if (audio != null && audio.isNotEmpty) {
+        audio = await transport.add(
+          audio,
+          alternatives: dataSource.audioOrigins,
+        );
+      }
+      if (_playerCount == 0) {
+        transport.close();
+        return;
+      }
+    }
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
@@ -926,11 +956,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ...liveBuffer
       else
         ...buffer,
+      if (accelerate) ...{
+        'cache-secs': max(
+          60.0,
+          Pref.bufferSec * playbackSpeed,
+        ).toStringAsFixed(3),
+        'demuxer-hysteresis-secs': '10',
+        'demuxer-max-bytes': (max(64.0, Pref.bufferSize) * 0x100000)
+            .toStringAsFixed(0),
+        'demuxer-max-back-bytes': (max(16.0, Pref.bufferSize) * 0x100000)
+            .toStringAsFixed(0),
+      },
       'video-rotate': ?rotate?.toString(),
     };
 
-    String video = dataSource.videoSource;
-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
+    if (audio != null && audio.isNotEmpty) {
       if (onlyPlayAudio.value) {
         video = audio;
       } else {
@@ -1726,6 +1766,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       debugPrint('dispose player');
     }
     _videoPlayerController?.dispose();
+    _rangeProxy?.close();
+    _rangeProxy = null;
     _videoPlayerController = null;
     _videoController = null;
     _instance = null;

@@ -12,9 +12,14 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  final Map<String, double> videoOrigins;
+  final Map<String, double> audioOrigins;
+
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
+    this.videoOrigins = const {},
+    this.audioOrigins = const {},
   });
 }
 

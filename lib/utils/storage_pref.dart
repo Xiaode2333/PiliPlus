@@ -276,11 +276,17 @@ abstract final class Pref {
   );
 
   static CDNService get defaultCDNService {
+    if (_setting.get(SettingBoxKey.autoCDN, defaultValue: false) == true) {
+      return CDNService.auto;
+    }
     if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
       return CDNService.values.byName(cdnName);
     }
-    return CDNService.backupUrl;
+    return Platform.isWindows ? CDNService.auto : CDNService.backupUrl;
   }
+
+  static bool get playbackAcceleration =>
+      _setting.get(SettingBoxKey.playbackAcceleration, defaultValue: false);
 
   static String get banWordForRecommend =>
       _setting.get(SettingBoxKey.banWordForRecommend, defaultValue: '');

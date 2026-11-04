@@ -66,6 +66,14 @@ List<SettingsModel> get videoSettings => [
     getSubtitle: () => '当前使用：${Pref.liveCdnUrl ?? "默认"}',
     onTap: _showLiveCDNDialog,
   ),
+  if (Platform.isWindows)
+    const SwitchModel(
+      title: '多连接播放加速（实验性）',
+      subtitle: '最多 4 连接预读当前位置后方数据，保留近期缓存以便回看。增加内存和流量消耗，下次打开视频生效',
+      leading: Icon(Icons.speed),
+      setKey: SettingBoxKey.playbackAcceleration,
+      defaultVal: false,
+    ),
   const SwitchModel(
     title: 'CDN 测速',
     leading: Icon(Icons.speed),
@@ -198,7 +206,10 @@ Future<void> _showCDNDialog(BuildContext context, VoidCallback setState) async {
   );
   if (res != null) {
     VideoUtils.cdnService = res;
-    await GStorage.setting.put(SettingBoxKey.CDNService, res.name);
+    await GStorage.setting.put(SettingBoxKey.autoCDN, res == CDNService.auto);
+    if (res != CDNService.auto) {
+      await GStorage.setting.put(SettingBoxKey.CDNService, res.name);
+    }
     setState();
   }
 }

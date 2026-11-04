@@ -109,6 +109,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
         (_) => ValueNotifier<String?>(null),
       );
       _tokens = List.generate(length, (_) => CancelToken());
+      _cdnResList[CDNService.auto.index].value = '播放时自动测速；失败时使用备用 URL';
       _startSpeedTest();
     }
     super.initState();
@@ -153,6 +154,10 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   Future<void> _testAllCdnServices(BaseItem videoItem) async {
     for (final item in CDNService.values) {
       if (!mounted) break;
+      if (item == CDNService.auto) {
+        _cdnResList[item.index].value = '播放时自动测速；失败时使用备用 URL';
+        continue;
+      }
       await _testSingleCdn(item, videoItem);
     }
   }
@@ -172,49 +177,41 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   late final Dio _dio;
 
   Future<void> _measureDownloadSpeed(String url, int index) async {
-    const maxSize = 8 * 1024 * 1024;
-    int downloaded = 0;
-
-    final cancelToken = _tokens[index];
-    final start = DateTime.now().microsecondsSinceEpoch;
-
-    void onClose() {
-      cancelToken?.cancel();
+    const maxSize = 1024 * 1024;
+    var downloaded = 0;
+    final token = _tokens[index];
+    final watch = Stopwatch()..start();
+    final timer = Timer(const Duration(seconds: 3), () => token?.cancel());
+    try {
+      await _dio.get<List<int>>(
+        url,
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: {'range': 'bytes=0-${maxSize - 1}'},
+        ),
+        onReceiveProgress: (count, _) {
+          downloaded = count;
+          if (count >= maxSize) token?.cancel();
+        },
+      );
+    } on DioException catch (error) {
+      if (!CancelToken.isCancel(error) || downloaded == 0) rethrow;
+    } finally {
+      timer.cancel();
+      token?.cancel();
       _tokens[index] = null;
     }
-
-    await _dio.get(
-      url,
-      cancelToken: cancelToken,
-      onReceiveProgress: (count, total) {
-        if (!mounted) {
-          return;
-        }
-
-        final duration = DateTime.now().microsecondsSinceEpoch - start;
-
-        downloaded = count;
-
-        if (duration > 15000000) {
-          onClose();
-          if (downloaded > 0) {
-            _updateSpeedResult(index, downloaded, duration);
-            downloaded = 0;
-          } else {
-            throw TimeoutException('测速超时');
-          }
-        } else if (downloaded >= maxSize) {
-          onClose();
-          _updateSpeedResult(index, downloaded, duration);
-          downloaded = 0;
-        }
-      },
-    );
+    if (!mounted) return;
+    if (downloaded == 0) throw TimeoutException('测速超时');
+    _updateSpeedResult(index, downloaded, watch.elapsedMicroseconds);
   }
 
   void _updateSpeedResult(int index, int downloaded, int duration) {
-    final speed = (downloaded / duration).toStringAsPrecision(3);
-    _cdnResList[index].value = '${speed}MB/s';
+    final speed =
+        (downloaded * 1000000 / (duration == 0 ? 1 : duration) / 1048576)
+            .toStringAsPrecision(3);
+    _cdnResList[index].value = '${speed}MiB/s';
   }
 
   void _handleSpeedTestError(dynamic error, int index) {

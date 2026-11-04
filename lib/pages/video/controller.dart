@@ -22,6 +22,7 @@ import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/source_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
@@ -729,10 +730,34 @@ class VideoDetailController extends GetxController
     return null;
   }
 
+  int _playbackRequest = 0;
+
   Future<void> playerInit({
     bool? autoplay,
     bool autoFullScreenFlag = false,
   }) async {
+    final request = ++_playbackRequest;
+    if (!isFileSource &&
+        data.dash != null &&
+        VideoUtils.cdnService == CDNService.auto) {
+      final audio = data.dash!.audio;
+      final selected = await Future.wait([
+        VideoUtils.resolveCdnUrl(firstVideo.playUrls),
+        if (currentAudioQa != null && audio != null && audio.isNotEmpty)
+          VideoUtils.resolveCdnUrl(
+            audio
+                .firstWhere(
+                  (item) => item.id == currentAudioQa!.code,
+                  orElse: () => audio.first,
+                )
+                .playUrls,
+            isAudio: true,
+          ),
+      ]);
+      if (isClosed || request != _playbackRequest) return;
+      videoUrl = selected.first;
+      if (selected.length > 1) audioUrl = selected[1];
+    }
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
@@ -747,6 +772,24 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
+              videoOrigins:
+                  VideoUtils.cdnService == CDNService.auto && data.dash != null
+                  ? VideoUtils.measuredCdnOrigins(firstVideo.playUrls)
+                  : const {},
+              audioOrigins:
+                  VideoUtils.cdnService == CDNService.auto &&
+                      !VideoUtils.disableAudioCDN &&
+                      currentAudioQa != null &&
+                      data.dash?.audio?.isNotEmpty == true
+                  ? VideoUtils.measuredCdnOrigins(
+                      data.dash!.audio!
+                          .firstWhere(
+                            (item) => item.id == currentAudioQa!.code,
+                            orElse: () => data.dash!.audio!.first,
+                          )
+                          .playUrls,
+                    )
+                  : const {},
             ),
       seekTo: seek,
       duration: data.timeLength == null
@@ -1256,6 +1299,7 @@ class VideoDetailController extends GetxController
   }
 
   void onReset({bool isStein = false}) {
+    _playbackRequest++;
     if (isFileSource) {
       cacheLocalProgress();
     }
