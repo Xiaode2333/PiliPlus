@@ -923,6 +923,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _shaderPrepared = false;
   PlaybackStartupTrace? _startupTrace;
   Duration _startupPosition = Duration.zero;
+  void beginPreparedPlaybackTrace(PlaybackStartupTrace trace) {
+    _startupTrace = trace;
+    _startupPosition = _videoPlayerController?.state.position ?? Duration.zero;
+    trace
+      ..mark('cdn_ready')
+      ..mark('player_ready')
+      ..mark('transport_ready')
+      ..mark('open_dispatched');
+  }
+
   PlaybackRangeProxy? _rangeProxy;
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
@@ -1165,7 +1175,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
-        if (_autoPlay && position > _startupPosition) _startupTrace?.finish();
+        if (player.state.playing && position > _startupPosition) {
+          _startupTrace?.finish();
+        }
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -1343,6 +1355,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       await seekTo(Duration.zero, isSeek: false);
     }
 
+    _startupTrace?.mark('play_requested');
     await _videoPlayerController?.play();
 
     audioSessionHandler?.setActive(true);

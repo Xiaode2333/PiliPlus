@@ -314,7 +314,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     }
     final plPlayerController = this.plPlayerController =
         videoDetailController.plPlayerController;
-    videoDetailController.autoPlay = true;
+    videoDetailController.beginManualPlayback();
     plPlayerController
       ..addStatusLister(playerListener)
       ..addPositionListener(positionListener);

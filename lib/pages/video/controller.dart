@@ -734,6 +734,20 @@ class VideoDetailController extends GetxController
   int _playbackRequest = 0;
   PlaybackStartupTrace? _startupTrace;
 
+  void beginManualPlayback() {
+    _autoPlay.value = true;
+    // Opening the page with autoplay disabled can leave it idle for minutes.
+    // Manual startup starts at the play action, not at that earlier API request.
+    if (!isFileSource && (Platform.isWindows || Platform.isAndroid)) {
+      _startupTrace = PlaybackStartupTrace()
+        ..mark('play_url_ready')
+        ..mark('quality_ready');
+      if (plPlayerController.preInitPlayer) {
+        plPlayerController.beginPreparedPlaybackTrace(_startupTrace!);
+      }
+    }
+  }
+
   Future<void> playerInit({
     bool? autoplay,
     bool autoFullScreenFlag = false,
