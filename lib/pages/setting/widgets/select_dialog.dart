@@ -10,7 +10,7 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 
 class SelectDialog<T> extends StatelessWidget {
@@ -73,10 +73,13 @@ class SelectDialog<T> extends StatelessWidget {
 
 class CdnSelectDialog extends StatefulWidget {
   final BaseItem? sample;
+  @visibleForTesting
+  final Dio? speedTestDio;
 
   const CdnSelectDialog({
     super.key,
     this.sample,
+    this.speedTestDio,
   });
 
   @override
@@ -87,18 +90,21 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   late final List<ValueNotifier<String?>> _cdnResList;
   late final List<CancelToken?> _tokens;
   late final bool _cdnSpeedTest;
+  bool _disposed = false;
 
   @override
   void initState() {
+    super.initState();
     _cdnSpeedTest = Pref.cdnSpeedTest;
     if (_cdnSpeedTest) {
       _dio =
-          Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 15),
-                receiveTimeout: const Duration(seconds: 15),
-              ),
-            )
+          widget.speedTestDio ??
+                Dio(
+                  BaseOptions(
+                    connectTimeout: const Duration(seconds: 15),
+                    receiveTimeout: const Duration(seconds: 15),
+                  ),
+                )
             ..options.headers = {
               'user-agent': BrowserUa.pc,
               'referer': HttpString.baseUrl,
@@ -112,11 +118,11 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
       _cdnResList[CDNService.auto.index].value = '播放时自动测速；失败时使用备用 URL';
       _startSpeedTest();
     }
-    super.initState();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     if (_cdnSpeedTest) {
       for (final e in _tokens) {
         e?.cancel();
@@ -148,29 +154,61 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
       await _testAllCdnServices(videoItem);
     } catch (e) {
       if (kDebugMode) debugPrint('CDN speed test failed: $e');
+      if (_disposed || !mounted) return;
+      for (final item in CDNService.values) {
+        if (item != CDNService.auto) _handleSpeedTestError(e, item.index);
+      }
     }
   }
 
   Future<void> _testAllCdnServices(BaseItem videoItem) async {
+    if (_disposed || !mounted) return;
+    // Several choices can resolve to the same signed URL. Measure it once and
+    // share its result, rather than making identical downloads compete.
+    final grouped = <String, List<CDNService>>{};
     for (final item in CDNService.values) {
-      if (!mounted) break;
-      if (item == CDNService.auto) {
-        _cdnResList[item.index].value = '播放时自动测速；失败时使用备用 URL';
-        continue;
+      if (item == CDNService.auto) continue;
+      try {
+        final url = VideoUtils.getCdnUrl(
+          videoItem.playUrls,
+          defaultCDNService: item,
+        );
+        grouped.putIfAbsent(url, () => []).add(item);
+      } catch (e) {
+        _handleSpeedTestError(e, item.index);
       }
-      await _testSingleCdn(item, videoItem);
     }
+    final pending = grouped.entries.toList();
+    var next = 0;
+    Future<void> worker() async {
+      while (!_disposed && mounted && next < pending.length) {
+        final entry = pending[next++];
+        await _testCdnUrl(entry.key, entry.value);
+      }
+    }
+
+    // Refill each slot as soon as it completes; a stalled CDN cannot block
+    // other slots. Existing per-request byte and wall-time limits still apply.
+    await Future.wait(
+      List.generate(pending.length < 4 ? pending.length : 4, (_) => worker()),
+    );
   }
 
-  Future<void> _testSingleCdn(CDNService item, BaseItem videoItem) async {
+  Future<void> _testCdnUrl(String url, List<CDNService> services) async {
+    for (final service in services) {
+      _cdnResList[service.index].value = '测速中…';
+    }
     try {
-      final cdnUrl = VideoUtils.getCdnUrl(
-        videoItem.playUrls,
-        defaultCDNService: item,
-      );
-      await _measureDownloadSpeed(cdnUrl, item.index);
+      final first = services.first.index;
+      await _measureDownloadSpeed(url, first);
+      if (_disposed || !mounted) return;
+      for (final service in services.skip(1)) {
+        _cdnResList[service.index].value = _cdnResList[first].value;
+      }
     } catch (e) {
-      _handleSpeedTestError(e, item.index);
+      for (final service in services) {
+        _handleSpeedTestError(e, service.index);
+      }
     }
   }
 
@@ -181,7 +219,11 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     var downloaded = 0;
     final token = _tokens[index];
     final watch = Stopwatch()..start();
-    final timer = Timer(const Duration(seconds: 3), () => token?.cancel());
+    var timedOut = false;
+    final timer = Timer(const Duration(seconds: 3), () {
+      timedOut = true;
+      token?.cancel();
+    });
     try {
       await _dio.get<List<int>>(
         url,
@@ -196,13 +238,16 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
         },
       );
     } on DioException catch (error) {
+      if (CancelToken.isCancel(error) && downloaded == 0 && timedOut) {
+        throw TimeoutException('测速超时');
+      }
       if (!CancelToken.isCancel(error) || downloaded == 0) rethrow;
     } finally {
       timer.cancel();
       token?.cancel();
       _tokens[index] = null;
     }
-    if (!mounted) return;
+    if (_disposed || !mounted) return;
     if (downloaded == 0) throw TimeoutException('测速超时');
     _updateSpeedResult(index, downloaded, watch.elapsedMicroseconds);
   }
@@ -218,11 +263,9 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     _tokens
       ..[index]?.cancel()
       ..[index] = null;
-    final item = _cdnResList[index];
-    if (item.value != null) return;
-
     if (kDebugMode) debugPrint('CDN speed test error: $error');
-    if (!mounted) return;
+    if (_disposed || !mounted) return;
+    final item = _cdnResList[index];
     String message;
     if (error is DioException) {
       final statusCode = error.response?.statusCode;
@@ -253,7 +296,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
                 valueListenable: item,
                 builder: (context, value, _) {
                   return Text(
-                    value ?? '---',
+                    value ?? '等待测速',
                     style: const TextStyle(fontSize: 13),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

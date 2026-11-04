@@ -37,6 +37,7 @@
 
     <application xmlns:tools="http://schemas.android.com/tools"
         android:name="${applicationName}"
+        android:networkSecurityConfig="@xml/cdn_network_security_config"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:fullBackupContent="false"

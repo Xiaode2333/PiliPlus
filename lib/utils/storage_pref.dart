@@ -282,7 +282,9 @@ abstract final class Pref {
     if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
       return CDNService.values.byName(cdnName);
     }
-    return Platform.isWindows ? CDNService.auto : CDNService.backupUrl;
+    return Platform.isWindows || Platform.isAndroid
+        ? CDNService.auto
+        : CDNService.backupUrl;
   }
 
   static bool get playbackAcceleration =>

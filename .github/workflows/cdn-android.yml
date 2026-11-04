@@ -1,0 +1,68 @@
+name: CDN Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft release tag
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+          cache: true
+      - name: Apply upstream framework patches
+        shell: pwsh
+        run: lib/scripts/patch.ps1 android
+      - name: Configure stable fork signing key
+        env:
+          KEYSTORE: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          test -n "$KEYSTORE"
+          printf '%s' "$KEYSTORE" | base64 --decode > android/app/key.jks
+          printf 'storeFile=key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+      - name: Build signed APKs
+        run: >-
+          flutter build apk --release --split-per-abi --build-name=2.2.0-cdn.2
+          --build-number=2026110302 --dart-define=pili.name=2.2.0-cdn.2
+          --dart-define=pili.code=2026110302 --dart-define=pili.hash=$GITHUB_SHA
+          --dart-define=pili.time=$(date +%s) --no-pub
+      - name: Verify APK signatures and package identity
+        run: |
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            "$tools/apksigner" verify --print-certs "$apk"
+            "$tools/aapt" dump badging "$apk" | head -n 1
+          done
+      - name: Upload APKs to existing draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            abi="$(basename "$apk" | sed 's/^app-//;s/-release.apk$//')"
+            cp "$apk" "PiliPlus-CDN-Android-${abi}.apk"
+          done
+          gh release upload "$RELEASE_TAG" PiliPlus-CDN-Android-*.apk --clobber

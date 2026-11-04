@@ -927,7 +927,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String video = dataSource.videoSource;
     String? audio = dataSource.audioSource;
     final accelerate =
-        Platform.isWindows &&
+        (Platform.isWindows || Platform.isAndroid) &&
         !isLive &&
         dataSource is NetworkSource &&
         Pref.playbackAcceleration;

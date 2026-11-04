@@ -23,7 +23,9 @@ void main() {
   test('new Windows settings default to automatic CDN selection', () {
     expect(
       Pref.defaultCDNService,
-      Platform.isWindows ? CDNService.auto : CDNService.backupUrl,
+      Platform.isWindows || Platform.isAndroid
+          ? CDNService.auto
+          : CDNService.backupUrl,
     );
   });
   test('existing manual CDN choice is preserved', () async {

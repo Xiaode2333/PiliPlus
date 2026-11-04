@@ -66,7 +66,7 @@ List<SettingsModel> get videoSettings => [
     getSubtitle: () => '当前使用：${Pref.liveCdnUrl ?? "默认"}',
     onTap: _showLiveCDNDialog,
   ),
-  if (Platform.isWindows)
+  if (Platform.isWindows || Platform.isAndroid)
     const SwitchModel(
       title: '多连接播放加速（实验性）',
       subtitle: '最多 4 连接预读当前位置后方数据，保留近期缓存以便回看。增加内存和流量消耗，下次打开视频生效',
