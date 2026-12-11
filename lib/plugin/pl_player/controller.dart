@@ -1040,6 +1040,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     assert(!isLive || seekTo == null);
+    prepareAudioFilters(player, this.volume.value, isLive: isLive);
     trace?.mark('open_requested');
     await player.open(
       Media(

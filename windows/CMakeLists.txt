@@ -1,5 +1,5 @@
 # Project-level configuration.
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.18)
 project(piliplus LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
@@ -59,6 +59,33 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# The media_kit Windows bundle uses a trimmed FFmpeg build without loudnorm.
+# Keep its rendering dependencies, but package the official libmpv that has
+# the audio filters used by PiliPlus. Pin both the release and its checksum.
+set(PILI_MPV_VERSION "0.42.0")
+if(FLUTTER_TARGET_PLATFORM STREQUAL "windows-arm64" OR
+   CMAKE_GENERATOR_PLATFORM STREQUAL "ARM64")
+  set(PILI_MPV_ARCH "aarch64")
+  set(PILI_MPV_SHA256 "839e0f93492f2d4e66e6f2db3058000158de5935a4606863d419f5934d183932")
+else()
+  set(PILI_MPV_ARCH "x86_64")
+  set(PILI_MPV_SHA256 "b99e0d183024ae479d1b36a93fa262c0297dfb025b99715b98da377ffb6c2913")
+endif()
+set(PILI_MPV_NAME "libmpv-v${PILI_MPV_VERSION}-${PILI_MPV_ARCH}-w64-mingw32-gpl")
+set(PILI_MPV_DIR "${CMAKE_BINARY_DIR}/${PILI_MPV_NAME}")
+set(PILI_MPV_ARCHIVE "${PILI_MPV_DIR}.zip")
+file(DOWNLOAD
+  "https://github.com/mpv-player/mpv/releases/download/v${PILI_MPV_VERSION}/${PILI_MPV_NAME}.zip"
+  "${PILI_MPV_ARCHIVE}"
+  EXPECTED_HASH "SHA256=${PILI_MPV_SHA256}"
+  TLS_VERIFY ON
+  TIMEOUT 180)
+if(NOT EXISTS "${PILI_MPV_DIR}/libmpv-2.dll" OR
+   NOT EXISTS "${PILI_MPV_DIR}/LICENSE.GPL")
+  file(ARCHIVE_EXTRACT INPUT "${PILI_MPV_ARCHIVE}" DESTINATION "${PILI_MPV_DIR}")
+endif()
+list(FILTER PLUGIN_BUNDLED_LIBRARIES EXCLUDE REGEX "[/\\\\]libmpv-2\\.dll$")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES "${PILI_MPV_DIR}/libmpv-2.dll")
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
@@ -88,6 +115,12 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+install(FILES "${PILI_MPV_DIR}/LICENSE.GPL"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses" RENAME libmpv-GPL.txt
+  COMPONENT Runtime)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/libmpv-notice.txt"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses"
+  COMPONENT Runtime)
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")

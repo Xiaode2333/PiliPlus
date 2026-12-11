@@ -54,6 +54,24 @@ enum AudioNormalization {
       );
     }
   }
+
+  static const windowsLoudnessFilter =
+      'lavfi=[loudnorm=I=-16:LRA=11:TP=-1.5,aresample=osr=48000]';
+
+  static String playbackFilters(double volume, {required bool normalize}) => [
+    if (normalize) windowsLoudnessFilter,
+    ?_boostAf(volume),
+  ].join(',');
+
+  /// Adds a limiter only for manual gain above 100%, after normalization.
+  /// mpv's volume curve is cubic; quantize the gain to 0.5 dB so dragging the
+  /// slider doesn't rebuild the filter chain for every small change.
+  static String? _boostAf(double volume) {
+    if (volume <= 1.0) return null;
+    final db = (60 * math.log(volume) / math.ln10 * 2).round() / 2;
+    final gain = math.pow(10, db / 20).toDouble();
+    return 'alimiter=level_in=${gain.toStringAsFixed(3)}:limit=1:level=0';
+  }
 }
 
 mixin AudioNormalizationMixin {
@@ -81,7 +99,37 @@ mixin AudioNormalizationMixin {
     return {_kNormalizationKey: audioNormalization};
   }
 
-  String? _alimiter;
+  bool _windowsNormalizationActive = false;
+  WeakReference<Player>? _afPlayer;
+  String _appliedAf = '';
+
+  /// Read the saved Windows preference whenever a new item is opened. Use an
+  /// audio filter rather than a track-bound graph, so muxed media and external
+  /// audio both work and changing tracks does not depend on a fixed track ID.
+  void prepareAudioFilters(
+    Player player,
+    double volume, {
+    bool isLive = false,
+  }) {
+    if (!Platform.isWindows) return;
+    _windowsNormalizationActive = !isLive && Pref.windowsAudioNormalization;
+    _updateAudioFilters(player, volume);
+  }
+
+  void _updateAudioFilters(Player player, double volume) {
+    if (!identical(_afPlayer?.target, player)) {
+      _afPlayer = WeakReference(player);
+      _appliedAf = '';
+    }
+    final filters = AudioNormalization.playbackFilters(
+      volume,
+      normalize: _windowsNormalizationActive,
+    );
+    if (_appliedAf != filters) {
+      player.setProperty('af', filters);
+      _appliedAf = filters;
+    }
+  }
 
   /// mpv 的 volume 属性是三次方曲线（`gain = (volume / 100) ^ 3`），且这层
   /// 增益直接乘在 PCM 样值上：200% 就是 8 倍（+18dB），300% 是 27 倍
@@ -103,32 +151,7 @@ mixin AudioNormalizationMixin {
   Future<void>? setVolumeCapped(Player? player, double volume) {
     assert(volume >= 0);
     if (player == null) return null;
-    final boost = _boostAf(volume);
-    if (boost == null) {
-      if (_alimiter != null) {
-        player.setProperty('af', '');
-        _alimiter = null;
-      }
-      return player.setVolume(volume * 100);
-    } else {
-      // 拖动音量时增益连续变化，重建滤镜链开销偏大，
-      // 增益按 0.5dB 取整，值未变化时跳过
-      if (_alimiter != boost) {
-        player.setProperty('af', boost);
-        _alimiter = boost;
-      }
-      return player.setVolume(100);
-    }
-  }
-
-  /// [volume] > 1.0 时返回防削波的增益滤镜串，否则返回 null。
-  ///
-  /// level=0 关闭 alimiter 的自动电平（不做归一化），limit=1 即 0dBFS。
-  static String? _boostAf(double volume) {
-    if (volume <= 1.0) return null;
-    // mpv 的音量是三次方曲线：gain = v^3
-    final db = (60 * math.log(volume) / math.ln10 * 2).round() / 2;
-    final gain = math.pow(10, db / 20).toDouble();
-    return 'alimiter=level_in=${gain.toStringAsFixed(3)}:limit=1:level=0';
+    _updateAudioFilters(player, volume);
+    return player.setVolume(math.min(volume * 100, 100));
   }
 }

@@ -148,9 +148,10 @@ class AudioController extends GetxController
 
   void syncVolume([_]) {
     final volume = desktopVolume.value;
-    PlPlayerController.instance
-      ?..volume.value = volume
-      ..setVolumeCapped(player, volume);
+    if (PlPlayerController.instance case final video?) {
+      video.volume.value = volume;
+      video.setVolumeCapped(video.videoPlayerController, volume);
+    }
     GStorage.setting.put(SettingBoxKey.desktopVolume, volume.toPrecision(3));
   }
 
@@ -381,6 +382,7 @@ class AudioController extends GetxController
       // mpv cannot clear referer option
       headers: {'Referer': ?referer},
     );
+    prepareAudioFilters(player!, desktopVolume.value);
     await player!.open(
       Media(url, start: _start, extras: audioFilterExtras(volume)),
       play: false,

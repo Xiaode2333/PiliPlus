@@ -42,7 +42,14 @@ List<SettingsModel> get playSettings => [
       title: '倾斜角度阈值',
       getSubtitle: () => '当前:「${Pref.angleDegrees}°」',
     ),
-  if (kDebugMode || Platform.isAndroid)
+  if (Platform.isWindows)
+    const SwitchModel(
+      title: '音量均衡',
+      subtitle: '自动拉齐不同视频和音频的响度，仅影响本应用。下次打开媒体时生效。',
+      leading: Icon(Icons.multitrack_audio),
+      setKey: SettingBoxKey.windowsAudioNormalization,
+    )
+  else if (kDebugMode || Platform.isAndroid)
     NormalModel(
       title: '音量均衡',
       leading: const Icon(Icons.multitrack_audio),

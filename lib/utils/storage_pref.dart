@@ -493,6 +493,11 @@ abstract final class Pref {
   static String get fallbackNormalization =>
       _setting.get(SettingBoxKey.fallbackNormalization, defaultValue: '0');
 
+  static bool get windowsAudioNormalization => _setting.get(
+    SettingBoxKey.windowsAudioNormalization,
+    defaultValue: false,
+  );
+
   static SuperResolutionType get superResolutionType {
     SuperResolutionType? superResolutionType;
     final index = _setting.get(SettingBoxKey.superResolutionType);

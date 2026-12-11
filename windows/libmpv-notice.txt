@@ -1,0 +1,9 @@
+PiliPlus for Windows includes the official GPL build of libmpv 0.42.0.
+
+Binary release and signatures:
+https://github.com/mpv-player/mpv/releases/tag/v0.42.0
+Corresponding mpv source and dependency build recipes:
+https://github.com/mpv-player/mpv/tree/v0.42.0
+https://github.com/mpv-player/mpv/tree/v0.42.0/ci
+https://github.com/mpv-player/mpv/tree/v0.42.0/.github/workflows
+See libmpv-GPL.txt for the license.
