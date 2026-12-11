@@ -54,10 +54,27 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version-file: pubspec.yaml
+      - name: Install pinned Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionLine = Select-String -Path pubspec.yaml -Pattern '^  flutter: ([0-9]+\.[0-9]+\.[0-9]+)\s*$'
+          $version = $versionLine.Matches[0].Groups[1].Value
+          $base = 'https://storage.googleapis.com/flutter_infra_release/releases'
+          $manifest = Invoke-RestMethod "$base/releases_windows.json" -TimeoutSec 30
+          $release = $manifest.releases | Where-Object { $_.version -eq $version -and $_.channel -eq 'stable' -and $_.dart_sdk_arch -eq 'x64' } | Select-Object -First 1
+          if (!$release) { throw "No Windows x64 Flutter release found for $version" }
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          curl.exe --fail --retry 3 --location --silent --show-error --output $archive "$base/$($release.archive)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $release.sha256) { throw 'Flutter archive checksum mismatch' }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          $revision = git -C $sdk rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $release.hash) { throw 'Flutter SDK commit mismatch' }
+          "FLUTTER_ROOT=$sdk" >> $env:GITHUB_ENV
+          "$sdk\bin" >> $env:GITHUB_PATH
       - name: Install packaging tools
         shell: pwsh
         run: |
