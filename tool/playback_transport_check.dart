@@ -28,6 +28,11 @@ class Origin {
   bool failChunks = false;
   bool changeTag = false;
   bool truncate = false;
+  Future<void>? firstChunkGate;
+  int? stalledBodyStart;
+  final stalledBodyStarted = Completer<void>();
+  final stalledBodyDisconnected = Completer<void>();
+  final _stalledSockets = <Socket>{};
   int active = 0;
   int peak = 0;
   int chunks = 0;
@@ -74,6 +79,9 @@ class Origin {
           await Future<void>.delayed(Duration(milliseconds: delayMs));
         }
         try {
+          if (start == 0 && !metadata && firstChunkGate != null) {
+            await firstChunkGate;
+          }
           if (failChunks && !metadata) {
             response.statusCode = 503;
             await response.close();
@@ -94,7 +102,36 @@ class Origin {
           }
           response.headers.set('content-type', 'video/mp4');
           response.contentLength = end - start + 1;
-          if (truncate && !metadata) {
+          if (start == stalledBodyStart && !metadata) {
+            // Send valid headers and one byte, then wait for the proxy to
+            // disconnect without ever sending the rest of the declared body.
+            final socket = await response.detachSocket(writeHeaders: false);
+            _stalledSockets.add(socket);
+            socket.write('HTTP/1.1 206 Partial Content\r\n');
+            response.headers.forEach((name, values) {
+              for (final value in values) {
+                socket.write('$name: $value\r\n');
+              }
+            });
+            socket
+              ..write('\r\n')
+              ..add(Uint8List.sublistView(data, start, start + 1));
+            await socket.flush();
+            void disconnected() {
+              _stalledSockets.remove(socket);
+              socket.destroy();
+              if (!stalledBodyDisconnected.isCompleted) {
+                stalledBodyDisconnected.complete();
+              }
+            }
+
+            socket.listen(
+              (_) {},
+              onDone: disconnected,
+              onError: (Object _) => disconnected(),
+            );
+            if (!stalledBodyStarted.isCompleted) stalledBodyStarted.complete();
+          } else if (truncate && !metadata) {
             response.add(Uint8List.sublistView(data, start, start + 1));
             await response.flush();
             final socket = await response.detachSocket();
@@ -125,7 +162,13 @@ class Origin {
     });
   }
 
-  Future<void> close() => server.close(force: true).then((_) {});
+  Future<void> close() async {
+    await server.close(force: true);
+    for (final socket in _stalledSockets) {
+      socket.destroy();
+    }
+    _stalledSockets.clear();
+  }
 }
 
 Future<(int, Uint8List, HttpHeaders)> read(
@@ -396,6 +439,68 @@ Future<void> main() async {
       'source failover exercised',
     );
     print('PASS failed source cooldown and alternate retry');
+
+    const testDeadline = Duration(seconds: 2);
+    final stalled = await origin()
+      ..stalledBodyStart = 0;
+    final healthy = await origin();
+    final bodyTimeout = PlaybackRangeProxy(
+      connections: 1,
+      chunkSize: 65536,
+      timeout: const Duration(milliseconds: 250),
+    );
+    transports.add(bodyTimeout);
+    final bodyTimeoutUrl = await bodyTimeout.add(
+      stalled.url,
+      alternatives: {stalled.url: 100000000, healthy.url: 1000000},
+    );
+    result = await read(bodyTimeoutUrl, range: 'bytes=0-99').timeout(
+      testDeadline,
+      onTimeout: () => throw StateError('stalled body must time out and retry'),
+    );
+    sameBytes(result.$2, healthy.data.sublist(0, 100), 'body timeout failover');
+    check(
+      stalled.stalledBodyStarted.isCompleted &&
+          stalled.chunks == 1 &&
+          healthy.chunks == 1,
+      'failover exercised after valid headers and a partial body',
+    );
+    await stalled.stalledBodyDisconnected.future.timeout(testDeadline);
+    print('PASS stalled response body times out, disconnects and retries');
+
+    final firstChunkGate = Completer<void>();
+    final stalledPrefetch = await origin()
+      ..firstChunkGate = firstChunkGate.future
+      ..stalledBodyStart = 65536;
+    final seekTransport = PlaybackRangeProxy(connections: 2, chunkSize: 65536);
+    transports.add(seekTransport);
+    final stalledPrefetchUrl = await seekTransport.add(stalledPrefetch.url);
+    final previousRead = read(stalledPrefetchUrl, range: 'bytes=0-131071')
+        .then<void>(
+          (_) {},
+          onError: (Object _) {},
+        );
+    try {
+      // Hold the demanded first block so the stalled second block is still
+      // only prefetch when a new, distant Range request arrives.
+      await stalledPrefetch.stalledBodyStarted.future.timeout(testDeadline);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final seek = await read(stalledPrefetchUrl, range: 'bytes=950000-950099')
+          .timeout(
+            testDeadline,
+            onTimeout: () =>
+                throw StateError('seek must reclaim prefetch slot'),
+          );
+      sameBytes(seek.$2, stalledPrefetch.data.sublist(950000, 950100), 'seek');
+      await stalledPrefetch.stalledBodyDisconnected.future.timeout(
+        testDeadline,
+      );
+    } finally {
+      seekTransport.close();
+      firstChunkGate.complete();
+      await previousRead;
+    }
+    print('PASS seek cancels a stalled prefetch body and frees its slot');
 
     for (final mode in ['wrongRange', 'changedTag', 'truncated']) {
       final broken = await origin();

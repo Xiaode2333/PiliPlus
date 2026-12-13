@@ -1,9 +1,8 @@
 name: PiliPlus CDN release
 
+# Local releases push the tag and upload verified packages directly.
+# Keep CI available as a manual fallback without starting duplicate builds.
 on:
-  push:
-    tags:
-      - 'cdn-v*.*.*.*'
   workflow_dispatch:
     inputs:
       tag:

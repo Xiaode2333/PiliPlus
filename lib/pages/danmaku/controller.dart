@@ -29,32 +29,38 @@ class PlDanmakuController {
   final Map<int, List<DanmakuElem>> _dmSegMap = HashMap();
   // 已请求的段落标记
   late final Set<int> _requestedSeg = HashSet();
+  late final Set<int> _prefetchedSeg = HashSet();
+  bool _disposed = false;
 
   void dispose() {
+    _disposed = true;
     _dmSegMap.clear();
     _requestedSeg.clear();
+    _prefetchedSeg.clear();
   }
 
   Future<void> queryDanmaku(int segmentIndex) async {
-    if (_isFileSource) {
-      return;
-    }
-    if (_requestedSeg.contains(segmentIndex)) {
-      return;
-    }
-    _requestedSeg.add(segmentIndex);
-    final res = await DmGrpc.dmSegMobile(
-      cid: _cid,
-      segmentIndex: segmentIndex + 1,
-    );
+    if (_disposed || _isFileSource || !_requestedSeg.add(segmentIndex)) return;
 
-    if (res case Success(:final response)) {
-      if (response.state == 1) {
-        _plPlayerController.dmState.add(_cid);
+    try {
+      final res = await DmGrpc.dmSegMobile(
+        cid: _cid,
+        segmentIndex: segmentIndex + 1,
+      );
+      if (_disposed) return;
+
+      if (res case Success(:final response)) {
+        if (response.state == 1) {
+          _plPlayerController.dmState.add(_cid);
+        }
+        handleDanmaku(response.elems);
+      } else {
+        _requestedSeg.remove(segmentIndex);
       }
-      handleDanmaku(response.elems);
-    } else {
+    } catch (e, s) {
+      if (_disposed) return;
       _requestedSeg.remove(segmentIndex);
+      Utils.reportError(e, s);
     }
   }
 
@@ -97,7 +103,12 @@ class PlDanmakuController {
       final int segmentIndex = DmUtils.calcSegment(progress);
       if (!_requestedSeg.contains(segmentIndex)) {
         queryDanmaku(segmentIndex);
-        return null;
+      }
+      final nextSegmentStart = (segmentIndex + 1) * DmUtils.segLength;
+      if (nextSegmentStart <= _plPlayerController.durationInMilliseconds &&
+          nextSegmentStart - progress <= 5000 &&
+          _prefetchedSeg.add(segmentIndex + 1)) {
+        queryDanmaku(segmentIndex + 1);
       }
     }
     return _dmSegMap[progress ~/ 100];
@@ -106,7 +117,7 @@ class PlDanmakuController {
   bool _fileDmLoaded = false;
 
   void initFileDmIfNeeded() {
-    if (_fileDmLoaded) return;
+    if (_disposed || _fileDmLoaded) return;
     _fileDmLoaded = true;
     _initFileDm();
   }
@@ -122,7 +133,7 @@ class PlDanmakuController {
       );
       if (!file.existsSync()) return;
       final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) return;
+      if (_disposed || bytes.isEmpty) return;
       final elem = DmSegMobileReply.fromBuffer(bytes).elems;
       handleDanmaku(elem);
     } catch (e, s) {

@@ -157,15 +157,26 @@ class _ChunkJob {
   final int index;
   final result = Completer<Uint8List?>();
   HttpClientRequest? request;
+  StreamIterator<List<int>>? body;
   bool demanded = false;
   bool cancelled = false;
   bool running = false;
 
   _ChunkJob(this.index);
 
+  void abortDownload() {
+    // Request.abort is a no-op once the response headers have arrived.
+    // Cancelling the body iterator closes that connection and wakes moveNext.
+    if (body case final iterator?) {
+      iterator.cancel().ignore();
+    } else {
+      request?.abort();
+    }
+  }
+
   void cancel() {
     cancelled = true;
-    request?.abort();
+    abortDownload();
     if (!result.isCompleted) result.complete(null);
   }
 }
@@ -496,40 +507,55 @@ class _RangeResource {
     var timedOut = false;
     final timer = Timer(owner.timeout, () {
       timedOut = true;
-      job.request?.abort();
+      job.abortDownload();
     });
+    void checkStopped() {
+      if (timedOut) throw TimeoutException('Range download', owner.timeout);
+      if (closed || job.cancelled) throw const HttpException('Cancelled');
+    }
+
     final origin = _chooseOrigin();
     origin.active++;
     final watch = Stopwatch()..start();
     try {
       final request = await origin.client.getUrl(origin.uri);
       job.request = request;
-      if (closed || job.cancelled || timedOut) {
-        request.abort();
-        throw const HttpException('Cancelled');
-      }
+      checkStopped();
       _headers(request, start, end, origin);
       final response = await request.close();
-      if (response.statusCode != 206 ||
-          response.headers.value(HttpHeaders.contentRangeHeader) !=
-              'bytes $start-$end/$length' ||
-          (origin.etag != null &&
-              response.headers.value(HttpHeaders.etagHeader) != origin.etag) ||
-          (origin.lastModified != null &&
-              origin.etag == null &&
-              response.headers.value(HttpHeaders.lastModifiedHeader) !=
-                  origin.lastModified)) {
-        throw const HttpException(
-          'Origin changed or returned an invalid Range',
-        );
+      try {
+        checkStopped();
+        if (response.statusCode != 206 ||
+            response.headers.value(HttpHeaders.contentRangeHeader) !=
+                'bytes $start-$end/$length' ||
+            (origin.etag != null &&
+                response.headers.value(HttpHeaders.etagHeader) !=
+                    origin.etag) ||
+            (origin.lastModified != null &&
+                origin.etag == null &&
+                response.headers.value(HttpHeaders.lastModifiedHeader) !=
+                    origin.lastModified)) {
+          throw const HttpException(
+            'Origin changed or returned an invalid Range',
+          );
+        }
+      } catch (_) {
+        // Rejected headers still leave a live response on the pooled client.
+        await response.listen(null, onError: (Object _) {}).cancel();
+        rethrow;
       }
       final builder = BytesBuilder(copy: false);
-      await for (final part in response) {
+      final body = job.body = StreamIterator(response);
+      while (await body.moveNext()) {
+        checkStopped();
+        final part = body.current;
         if (builder.length + part.length > end - start + 1) {
           throw const HttpException('Oversized Range');
         }
         builder.add(part);
       }
+      // A cancelled iterator reports EOF; a partial or late body cannot win.
+      checkStopped();
       if (builder.length != end - start + 1) {
         throw const HttpException('Truncated Range');
       }
@@ -547,8 +573,10 @@ class _RangeResource {
     } finally {
       origin.active--;
       timer.cancel();
-      job.request?.abort();
-      job.request = null;
+      job
+        ..abortDownload()
+        ..body = null
+        ..request = null;
     }
   }
 

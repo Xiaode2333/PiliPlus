@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/pages/danmaku/controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
+import 'package:PiliPlus/pages/danmaku/timeline.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/utils/danmaku_utils.dart';
@@ -41,7 +43,17 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
-  int latestAddedPosition = -1;
+  final _timeline = DanmakuTimeline();
+  late final Worker _bufferingWorker;
+  late final Worker _dataStatusWorker;
+
+  bool get _hasLoadedMedia =>
+      playerController.cid == widget.cid && playerController.dataStatus.loaded;
+
+  bool get _canAdvance =>
+      _hasLoadedMedia &&
+      playerController.playerStatus.isPlaying &&
+      !playerController.isBuffering.value;
 
   @override
   void initState() {
@@ -51,15 +63,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
       playerController,
       widget.isFileSource,
     );
-    if (playerController.enableShowDanmaku.value) {
-      if (widget.isFileSource) {
-        _plDanmakuController.initFileDmIfNeeded();
-      } else {
-        _plDanmakuController.queryDanmaku(
-          DmUtils.calcSegment(playerController.positionInMilliseconds),
-        );
-      }
-    }
+    _bufferingWorker = ever(playerController.isBuffering, (_) => _syncClock());
+    _dataStatusWorker = ever(playerController.dataStatus, _onMediaChanged);
+    _onMediaChanged(playerController.dataStatus.value);
     playerController
       ..addStatusLister(playerListener)
       ..addPositionListener(videoPositionListen);
@@ -79,41 +85,58 @@ class _PlDanmakuState extends State<PlDanmaku> {
     }
   }
 
-  // 播放器状态监听
-  void playerListener(PlayerStatus status) {
-    if (_controller case final controller?) {
-      if (status.isPlaying) {
-        controller.resume();
+  void _onMediaChanged(DataStatus status) {
+    if (status != DataStatus.loaded || !_hasLoadedMedia) {
+      _timeline.reset();
+      _controller?.clear();
+    }
+    if (_hasLoadedMedia && playerController.enableShowDanmaku.value) {
+      if (widget.isFileSource) {
+        _plDanmakuController.initFileDmIfNeeded();
       } else {
-        controller.pause();
+        _plDanmakuController.queryDanmaku(
+          DmUtils.calcSegment(playerController.positionInMilliseconds),
+        );
+      }
+    }
+    _syncClock();
+  }
+
+  void _syncClock() {
+    if (_controller case final controller?) {
+      final canAdvance = _canAdvance;
+      if (controller.running != canAdvance) {
+        if (canAdvance) {
+          controller.resume();
+        } else {
+          controller.pause();
+        }
       }
     }
   }
 
+  void playerListener(PlayerStatus status) => _syncClock();
+
   @pragma('vm:notify-debugger-on-exception')
   void videoPositionListen(Duration position) {
-    if (_controller == null || !playerController.enableShowDanmaku.value) {
+    if (_controller == null ||
+        !_canAdvance ||
+        !playerController.enableShowDanmaku.value ||
+        (!playerController.showDanmaku && !widget.isPipMode)) {
       return;
     }
 
-    if (!playerController.showDanmaku && !widget.isPipMode) {
-      return;
-    }
+    final window = _timeline.advance(position.inMilliseconds);
+    if (window == null) return;
+    if (window.discontinuity) _controller?.clear();
 
-    if (!playerController.playerStatus.isPlaying) {
-      return;
-    }
-
-    int currentPosition = position.inMilliseconds;
-    currentPosition -= currentPosition % 100; //取整百的毫秒数
-    if (currentPosition == latestAddedPosition) {
-      return;
-    }
-    latestAddedPosition = currentPosition;
-
-    List<DanmakuElem>? currentDanmakuList = _plDanmakuController
-        .getCurrentDanmaku(currentPosition);
-    if (currentDanmakuList != null) {
+    for (
+      int bucket = window.first;
+      bucket <= window.last;
+      bucket += DanmakuTimeline.bucketSize
+    ) {
+      final currentDanmakuList = _plDanmakuController.getCurrentDanmaku(bucket);
+      if (currentDanmakuList == null) continue;
       final blockColorful = DanmakuOptions.blockColorful;
       final danmakuWeight = DanmakuOptions.danmakuWeight;
       for (DanmakuElem e in currentDanmakuList) {
@@ -160,9 +183,14 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @override
   void dispose() {
+    _bufferingWorker.dispose();
+    _dataStatusWorker.dispose();
     playerController
       ..removePositionListener(videoPositionListen)
       ..removeStatusLister(playerListener);
+    if (identical(playerController.danmakuController, _controller)) {
+      playerController.danmakuController = null;
+    }
     _plDanmakuController.dispose();
     _controller = null;
     super.dispose();
@@ -183,6 +211,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
         child: DanmakuScreen<DanmakuExtra>(
           createdController: (e) {
             playerController.danmakuController = _controller = e;
+            _syncClock();
           },
           option: option,
           size: widget.size,

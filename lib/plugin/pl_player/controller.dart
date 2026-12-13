@@ -47,6 +47,7 @@ import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/playback/latest_request.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -696,6 +697,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   bool _processing = false;
   bool get processing => _processing;
+  final _sourceRequests = LatestPlaybackRequest();
 
   // offline
   bool get isFileSource => dataSource is FileSource;
@@ -726,69 +728,73 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     bool autoFullScreenFlag = false,
     int? rotate,
-  }) async {
-    try {
-      _processing = true;
-      this.isLive = isLive;
-      _videoType = videoType ?? VideoType.ugc;
-      this.width = width;
-      this.height = height;
-      this.dataSource = dataSource;
-      _autoPlay = autoplay;
-      // 初始化数据加载状态
-      dataStatus.value = DataStatus.loading;
-      // 初始化全屏方向
-      _isVertical = isVertical ?? false;
-      _aid = aid;
-      _bvid = bvid;
-      this.cid = cid;
-      _epid = epid;
-      _seasonId = seasonId;
-      _pgcType = pgcType;
+    bool Function()? isCurrent,
+  }) {
+    final request = _sourceRequests.begin();
+    bool ownsRequest() =>
+        identical(_instance, this) &&
+        _playerCount > 0 &&
+        _sourceRequests.isCurrent(request) &&
+        (isCurrent?.call() ?? true);
+    return _sourceRequests.apply(request, () async {
+      if (!ownsRequest()) return;
+      try {
+        _processing = true;
+        this.isLive = isLive;
+        _videoType = videoType ?? VideoType.ugc;
+        this.width = width;
+        this.height = height;
+        this.dataSource = dataSource;
+        _autoPlay = autoplay;
+        // 初始化数据加载状态
+        dataStatus.value = DataStatus.loading;
+        // 初始化全屏方向
+        _isVertical = isVertical ?? false;
+        _aid = aid;
+        _bvid = bvid;
+        this.cid = cid;
+        _epid = epid;
+        _seasonId = seasonId;
+        _pgcType = pgcType;
 
-      if (showSeekPreview) {
-        _clearPreview();
+        if (showSeekPreview) {
+          _clearPreview();
+        }
+        cancelLongPressTimer();
+        if (_videoPlayerController != null &&
+            _videoPlayerController!.state.playing) {
+          await pause(notify: false);
+        }
+
+        if (!ownsRequest()) return;
+        await _createVideoController(
+          dataSource,
+          seekTo,
+          volume,
+          rotate,
+          ownsRequest,
+        );
+        if (!ownsRequest()) return;
+
+        updateDuration(duration ?? _videoPlayerController!.state.duration);
+        position.value = buffered.value = seekTo?.inSeconds ?? 0;
+        await _initializePlayer(ownsRequest);
+        if (!ownsRequest()) return;
+        dataStatus.value = .loaded;
+        if (autoFullScreenFlag && autoEnterFullScreen) {
+          triggerFullScreen(status: true);
+        }
+        onInit?.call();
+      } catch (err, stackTrace) {
+        if (ownsRequest()) dataStatus.value = DataStatus.error;
+        if (kDebugMode) {
+          debugPrint(stackTrace.toString());
+          debugPrint('plPlayer err:  $err');
+        }
+      } finally {
+        _processing = false;
       }
-      cancelLongPressTimer();
-      if (_videoPlayerController != null &&
-          _videoPlayerController!.state.playing) {
-        await pause(notify: false);
-      }
-
-      if (_playerCount == 0) {
-        return;
-      }
-      // 配置Player 音轨、字幕等等
-      await _createVideoController(dataSource, seekTo, volume, rotate);
-
-      if (_playerCount == 0) {
-        _removeListeners();
-        _videoPlayerController?.dispose();
-        _videoPlayerController = null;
-        _videoController = null;
-        return;
-      }
-
-      updateDuration(duration ?? _videoPlayerController!.state.duration);
-      position.value = buffered.value = seekTo?.inSeconds ?? 0;
-
-      dataStatus.value = .loaded;
-
-      if (autoFullScreenFlag && autoEnterFullScreen) {
-        triggerFullScreen(status: true);
-      }
-
-      await _initializePlayer();
-      onInit?.call();
-    } catch (err, stackTrace) {
-      dataStatus.value = DataStatus.error;
-      if (kDebugMode) {
-        debugPrint(stackTrace.toString());
-        debugPrint('plPlayer err:  $err');
-      }
-    } finally {
-      _processing = false;
-    }
+    });
   }
 
   String? shadersDirPath;
@@ -942,6 +948,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Duration? seekTo,
     Volume? volume,
     int? rotate,
+    bool Function() ownsRequest,
   ) async {
     isBuffering.value = false;
     _heartDuration = 0;
@@ -951,112 +958,119 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final trace = dataSource is NetworkSource ? dataSource.startupTrace : null;
     final player = await _ensurePlayer();
     trace?.mark('player_ready');
-    if (player == null) return;
+    if (player == null || !ownsRequest()) return;
     if (_subscriptions == null) _startListeners(player);
     if (!_shaderPrepared) {
       _shaderPrepared = true;
       if (isAnim && superResolutionType.value != .disable) await setShader();
     }
 
-    _rangeProxy?.close();
-    _rangeProxy = null;
-    String video = dataSource.videoSource;
-    String? audio = dataSource.audioSource;
-    final accelerate =
-        (Platform.isWindows || Platform.isAndroid) &&
-        !isLive &&
-        dataSource is NetworkSource &&
-        Pref.playbackAcceleration;
-    if (accelerate) {
-      final transport = PlaybackRangeProxy(
-        headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
-        proxy: VideoUtils.playbackProxy,
-      );
-      _rangeProxy = transport;
-      final sources = await Future.wait([
-        transport.add(
-          video,
-          alternatives: dataSource.videoOrigins,
-          initialSample: dataSource.videoSample,
-        ),
-        if (audio != null && audio.isNotEmpty)
-          transport.add(
-            audio,
-            alternatives: dataSource.audioOrigins,
-            initialSample: dataSource.audioSample,
-          ),
-      ]);
-      video = sources.first;
-      if (sources.length > 1) audio = sources[1];
-      if (_playerCount == 0) {
-        transport.close();
-        return;
-      }
-    }
-    trace?.mark('transport_ready');
-    final Map<String, String> extras = {
-      if (dataSource is FileSource)
-        'cache': 'no'
-      else if (isLive)
-        ...liveBuffer
-      else
-        ...buffer,
-      if (!isLive &&
+    if (!ownsRequest()) return;
+    PlaybackRangeProxy? pendingProxy;
+    try {
+      String video = dataSource.videoSource;
+      String? audio = dataSource.audioSource;
+      final accelerate =
+          (Platform.isWindows || Platform.isAndroid) &&
+          !isLive &&
           dataSource is NetworkSource &&
-          (Platform.isWindows || Platform.isAndroid)) ...{
-        // Startup must not wait for the forward-cache target. Keep normal
-        // rebuffering enabled when the stream subsequently runs out of data.
-        'cache-pause-initial': 'no',
-      },
-      if (accelerate) ...{
-        'cache-secs': max(
-          60.0,
-          Pref.bufferSec * playbackSpeed,
-        ).toStringAsFixed(3),
-        'demuxer-hysteresis-secs': '10',
-        'demuxer-max-bytes': (max(64.0, Pref.bufferSize) * 0x100000)
-            .toStringAsFixed(0),
-        'demuxer-max-back-bytes': (max(16.0, Pref.bufferSize) * 0x100000)
-            .toStringAsFixed(0),
-      },
-      'video-rotate': ?rotate?.toString(),
-    };
-
-    if (audio != null && audio.isNotEmpty) {
-      if (onlyPlayAudio.value) {
-        video = audio;
-      } else {
-        // dely_open need provide length
-        video =
-            ('edl://'
-            '!no_chapters;'
-            // '!delay_open,media_type=video;'
-            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
-            '!new_stream;!no_chapters;'
-            // '!delay_open,media_type=audio;'
-            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
+          Pref.playbackAcceleration;
+      if (accelerate) {
+        final transport = PlaybackRangeProxy(
+          headers: {'user-agent': BrowserUa.pc, 'referer': HttpString.baseUrl},
+          proxy: VideoUtils.playbackProxy,
+        );
+        pendingProxy = transport;
+        final sources = await Future.wait([
+          transport.add(
+            video,
+            alternatives: dataSource.videoOrigins,
+            initialSample: dataSource.videoSample,
+          ),
+          if (audio != null && audio.isNotEmpty)
+            transport.add(
+              audio,
+              alternatives: dataSource.audioOrigins,
+              initialSample: dataSource.audioSample,
+            ),
+        ]);
+        video = sources.first;
+        if (sources.length > 1) audio = sources[1];
+        if (!ownsRequest()) return;
       }
-      audioFilterExtras(volume, map: extras);
-    }
+      trace?.mark('transport_ready');
+      final Map<String, String> extras = {
+        if (dataSource is FileSource)
+          'cache': 'no'
+        else if (isLive)
+          ...liveBuffer
+        else
+          ...buffer,
+        if (!isLive &&
+            dataSource is NetworkSource &&
+            (Platform.isWindows || Platform.isAndroid)) ...{
+          // Startup must not wait for the forward-cache target. Keep normal
+          // rebuffering enabled when the stream subsequently runs out of data.
+          'cache-pause-initial': 'no',
+        },
+        if (accelerate) ...{
+          'cache-secs': max(
+            60.0,
+            Pref.bufferSec * playbackSpeed,
+          ).toStringAsFixed(3),
+          'demuxer-hysteresis-secs': '10',
+          'demuxer-max-bytes': (max(64.0, Pref.bufferSize) * 0x100000)
+              .toStringAsFixed(0),
+          'demuxer-max-back-bytes': (max(16.0, Pref.bufferSize) * 0x100000)
+              .toStringAsFixed(0),
+        },
+        'video-rotate': ?rotate?.toString(),
+      };
 
-    assert(!isLive || seekTo == null);
-    prepareAudioFilters(player, this.volume.value, isLive: isLive);
-    trace?.mark('open_requested');
-    await player.open(
-      Media(
-        video,
-        start: seekTo,
-        extras: extras.isEmpty ? null : extras,
-      ),
-      play: false,
-    );
-    trace?.mark('open_dispatched');
-    _startupPosition = seekTo ?? Duration.zero;
-    _startupTrace = trace;
+      if (audio != null && audio.isNotEmpty) {
+        if (onlyPlayAudio.value) {
+          video = audio;
+        } else {
+          // dely_open need provide length
+          video =
+              ('edl://'
+              '!no_chapters;'
+              // '!delay_open,media_type=video;'
+              '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
+              '!new_stream;!no_chapters;'
+              // '!delay_open,media_type=audio;'
+              '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
+        }
+        audioFilterExtras(volume, map: extras);
+      }
+
+      assert(!isLive || seekTo == null);
+      prepareAudioFilters(player, this.volume.value, isLive: isLive);
+      trace?.mark('open_requested');
+      await player.open(
+        Media(
+          video,
+          start: seekTo,
+          extras: extras.isEmpty ? null : extras,
+        ),
+        play: false,
+      );
+      if (!ownsRequest()) return;
+      _rangeProxy?.close();
+      _rangeProxy = pendingProxy;
+      pendingProxy = null;
+      trace?.mark('open_dispatched');
+      _startupPosition = seekTo ?? Duration.zero;
+      _startupTrace = trace;
+    } finally {
+      pendingProxy?.close();
+    }
   }
 
   Future<void>? refreshPlayer() {
-    if (dataSource is FileSource) {
+    if (_processing ||
+        dataStatus.value != .loaded ||
+        dataSource is FileSource) {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
@@ -1068,8 +1082,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // 开始播放
-  Future<void> _initializePlayer() async {
-    if (_instance == null) return;
+  Future<void> _initializePlayer(bool Function() ownsRequest) async {
+    if (!ownsRequest()) return;
     // 设置倍速
     if (_videoPlayerController != null) {
       final speed = isLive ? 1.0 : playbackSpeed;
@@ -1077,6 +1091,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         await setPlaybackSpeed(speed);
       }
     }
+    if (!ownsRequest()) return;
     _initVideoFit();
 
     // 自动播放
