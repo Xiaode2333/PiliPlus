@@ -55,6 +55,6 @@ flutter build windows --no-pub
 
 新增网络检查与现有 CDN / 音画质量选择合计 35 项测试通过。新增覆盖磁盘关闭后重新加载排名、缓存过期/失败/代理隔离、首播文件头复用、大小块边界、慢备用源不阻塞和非必要画质不阻塞。全套测试中另有两项账号删除测试因设置存储未初始化而失败，与本次网络检查分开记录。完整静态检查还包含上游已有提示；修改涉及文件的静态检查无问题。
 
-Windows 构建需要 Flutter 3.47.9、Visual Studio C++ 工具、NuGet，以及上游 `lib/scripts/patch.ps1 windows` 的框架和 material_ui 补丁。构建保留原上游 GPL-3.0 许可。
+Windows 构建需要 Flutter 3.50.4、Visual Studio C++ 工具、NuGet，以及上游 `lib/scripts/patch.ps1 windows` 的框架、material_ui 和 media_kit_video 补丁。构建保留原上游 GPL-3.0 许可。
 
 Android 包名为 `com.example.piliplus.cdn`，名称为 PiliPlus CDN，采用 fork 的独立持久签名，可与官方版共存。后续更新需沿用同一签名。仅为本机回环地址开放明文 HTTP，以接入本机分块传输。

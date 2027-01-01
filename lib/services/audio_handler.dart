@@ -106,6 +106,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
   void Function()? onSkipToNext;
   void Function()? onSkipToPrevious;
   bool Function()? hasEpisodes;
+  void Function()? onAudioDevicesChanged;
 
   @override
   Future<void> play() {

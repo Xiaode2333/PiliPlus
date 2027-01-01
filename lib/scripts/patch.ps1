@@ -337,3 +337,30 @@ foreach ($patch in $patches_cupertino) {
         throw "$LASTEXITCODE"
     }
 }
+
+# Windows video output:
+# - replacing a texture could delete the new one, because Flutter reuses IDs;
+#   the process was terminated while switching between video sizes
+# - a failed surface was never created again (black picture, sound continues)
+# - S/W rendering computed a zero width for portrait videos above 1080p height
+# https://github.com/bggRGjQaUbCoE/PiliPlus/issues/3940
+if ($platform.ToLower() -eq "windows") {
+    $MediaKitVideoPatch = "$env:GITHUB_WORKSPACE/lib/scripts/media_kit_video_windows.patch"
+    $PackageConfig = Get-Content "$env:GITHUB_WORKSPACE/.dart_tool/package_config.json" -Raw | ConvertFrom-Json
+    $MediaKitVideoUri = ($PackageConfig.packages | Where-Object { $_.name -eq "media_kit_video" }).rootUri
+    $MediaKitVideoDir = ([Uri]$MediaKitVideoUri).LocalPath
+    Write-Host "media_kit_video dir: $MediaKitVideoDir"
+
+    (Get-Content $MediaKitVideoPatch -Raw) -replace "`r`n", "`n" |
+        Set-Content -NoNewline $MediaKitVideoPatch
+
+    # `git apply` silently skips files when it runs in a subdirectory.
+    Set-Location (git -C $MediaKitVideoDir rev-parse --show-toplevel)
+    git checkout -- media_kit_video/windows
+    git -c core.autocrlf=false apply --ignore-whitespace $MediaKitVideoPatch
+    if ($LASTEXITCODE -eq 0 -and (git status --porcelain -- media_kit_video/windows)) {
+        Write-Host "media_kit_video_windows.patch applied"
+    } else {
+        throw "$LASTEXITCODE"
+    }
+}

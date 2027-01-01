@@ -20,6 +20,12 @@ class AudioSessionHandler {
 
     _session.interruptionEventStream.listen(_onInterrupted);
 
+    // 暂停期间设备变化（如蓝牙耳机断开重连）后，旧的音频输出可能已失效
+    _session.devicesChangedEventStream.listen((_) {
+      videoPlayerServiceHandler?.onAudioDevicesChanged?.call();
+      PlPlayerController.instance?.onAudioDevicesChanged();
+    });
+
     // 耳机拔出暂停
     _session.becomingNoisyEventStream.listen((_) {
       videoPlayerServiceHandler?.onPause?.call() ??

@@ -11,6 +11,7 @@ import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService;
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/playback/output_guard.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -31,6 +32,7 @@ mixin BaseAudioController<T>
   @override
   Player? player;
   List<StreamSubscription>? subscriptions;
+  PlayerOutputGuard? _outputGuard;
 
   int? index;
   List<T>? playlist;
@@ -72,6 +74,7 @@ mixin BaseAudioController<T>
       ..onSkipToNext = playNext
       ..onSkipToPrevious = playPrev
       ..isPlaying = (() => player?.state.playing ?? false)
+      ..onAudioDevicesChanged = (() => _outputGuard?.onAudioDevicesChanged())
       ..hasEpisodes = (() => playlist != null && playlist!.length > 1);
 
     animController = AnimationController(
@@ -186,6 +189,7 @@ mixin BaseAudioController<T>
     if (player == null) return;
     _setMediaHeaderIfNeeded(grpc);
     prepareAudioFilters(player!, desktopVolume.value);
+    _outputGuard?.onOpen();
     await player!.open(Media(url, start: start), play: false);
     await onPlay();
     start = null;
@@ -222,8 +226,10 @@ mixin BaseAudioController<T>
       return;
     }
     final stream = player!.stream;
+    final guard = _outputGuard = PlayerOutputGuard(player!, hasVideo: false);
     subscriptions = [
       stream.position.listen((position) {
+        guard.onPosition(position);
         if (isDragging) return;
         final seconds = position.inSeconds;
         if (seconds != this.position.value) {
@@ -239,11 +245,13 @@ mixin BaseAudioController<T>
       }),
       stream.playing.listen((playing) {
         if (playing) {
+          guard.onPlaying();
           animController.forward();
           playerStatus = .playing;
           stopStatusTimer();
           updatePlaybackState();
         } else {
+          guard.onPaused();
           animController.reverse();
           playerStatus = .paused;
           startStatusTimer();
@@ -324,11 +332,13 @@ mixin BaseAudioController<T>
       ..onSkipToNext = null
       ..onSkipToPrevious = null
       ..isPlaying = null
+      ..onAudioDevicesChanged = null
       ..hasEpisodes = null
       ..onVideoDetailDispose(hashCode.toString());
     subscriptions?.forEach((e) => e.cancel());
     subscriptions?.clear();
     subscriptions = null;
+    _outputGuard = null;
     player?.dispose();
     player = null;
     animController.dispose();

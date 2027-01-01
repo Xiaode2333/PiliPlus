@@ -43,8 +43,8 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag }}
       VERSION_CODE: ${{ inputs.version_code }}
       RELEASE_SHA: ${{ inputs.sha || github.sha }}
-      # Baseline: cdn-v2.2.0.3, all three public ABIs.
-      PREVIOUS_VERSION_CODE: '2026110402'
+      # Baseline: cdn-v2.2.1.2, all three public ABIs.
+      PREVIOUS_VERSION_CODE: '2026121302'
       SIGNER_SHA256: 42e9c56b1fa7a502ec0a7173e204ba2c3e4b9bafe1e7436006f1768edbfff199
     steps:
       - uses: actions/checkout@v7

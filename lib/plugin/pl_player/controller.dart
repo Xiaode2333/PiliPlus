@@ -53,6 +53,7 @@ import 'package:PiliPlus/utils/playback/latest_request.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/playback/output_guard.dart';
 import 'package:PiliPlus/utils/playback/range_proxy.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
@@ -946,6 +947,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   PlaybackRangeProxy? _rangeProxy;
+  PlayerOutputGuard? _outputGuard;
+
+  void onAudioDevicesChanged() => _outputGuard?.onAudioDevicesChanged();
+
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
 
@@ -1065,6 +1070,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       assert(!isLive || seekTo == null);
       prepareAudioFilters(player, this.volume.value, isLive: isLive);
       trace?.mark('open_requested');
+      _outputGuard?.onOpen();
       await player.open(
         Media(
           video,
@@ -1094,6 +1100,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       var media = ctr.current.last;
       if (!isLive) media = media.copyWith(start: ctr.state.position);
+      _outputGuard?.onOpen();
       return ctr.open(media, play: true);
     }
     return null;
@@ -1161,10 +1168,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _startListeners(NativePlayer player) {
     assert(_subscriptions == null);
     final stream = player.stream;
+    final guard = _outputGuard = PlayerOutputGuard(player);
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
         if (playing) {
+          guard.onPlaying();
           playerStatus = .playing;
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1178,6 +1187,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
           }
         } else {
+          guard.onPaused();
           playerStatus = .paused;
           _startWakeLockTimer();
           _disableAutoEnterPip();
@@ -1213,6 +1223,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (player.state.playing && position > _startupPosition) {
           _startupTrace?.finish();
         }
+        guard.onPosition(position, expectVideo: !onlyPlayAudio.value);
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -1314,6 +1325,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
+    _outputGuard = null;
   }
 
   /// 跳转至指定位置
