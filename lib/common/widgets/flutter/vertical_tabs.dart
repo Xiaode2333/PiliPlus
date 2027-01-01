@@ -907,8 +907,7 @@ class VerticalTabBar extends StatefulWidget {
     this.tabAlignment,
     this.textScaler,
     this.indicatorAnimation,
-  }) : _isPrimary = true,
-       assert(indicator != null || (indicatorWeight > 0.0));
+  }) : _isPrimary = true;
 
   /// Creates a Material Design secondary tab bar.
   ///
@@ -962,8 +961,7 @@ class VerticalTabBar extends StatefulWidget {
     this.tabAlignment,
     this.textScaler,
     this.indicatorAnimation,
-  }) : _isPrimary = false,
-       assert(indicator != null || (indicatorWeight > 0.0));
+  }) : _isPrimary = false;
 
   /// Typically a list of two or more [VerticalTab] widgets.
   ///
@@ -1014,7 +1012,8 @@ class VerticalTabBar extends StatefulWidget {
   /// If [ThemeData.useMaterial3] is false, the default value is 2.0.
   ///
   /// If [indicator] is specified or provided from [TabBarThemeData],
-  /// this property is ignored.
+  /// this property is ignored. Otherwise, when drawing the default underline
+  /// indicator, the value of this parameter must be greater than zero.
   final double indicatorWeight;
 
   /// The padding for the indicator.
@@ -1429,6 +1428,24 @@ class _VerticalTabBarState extends State<VerticalTabBar> {
     if (tabBarTheme.indicator != null) {
       return tabBarTheme.indicator!;
     }
+    assert(() {
+      if (widget.indicatorWeight <= 0.0) {
+        throw FlutterError.fromParts(<DiagnosticsNode>[
+          ErrorSummary('Invalid indicatorWeight for TabBar.'),
+          ErrorDescription(
+            'The indicatorWeight must be greater than zero when the TabBar '
+            'draws its default underline indicator, that is when no indicator '
+            'is provided by the TabBar or the TabBarTheme.',
+          ),
+          ErrorHint(
+            'To fix this, set indicatorWeight to a value greater than zero, '
+            'or provide an indicator with the TabBar.indicator or '
+            'TabBarThemeData.indicator property.',
+          ),
+        ]);
+      }
+      return true;
+    }());
 
     Color color =
         widget.indicatorColor ??
@@ -1837,9 +1854,7 @@ class _VerticalTabBarState extends State<VerticalTabBar> {
         _defaults.tabAlignment!;
     assert(_debugTabAlignmentIsValid(effectiveTabAlignment));
 
-    // final MaterialLocalizations localizations = MaterialLocalizations.of(
-    //   context,
-    // );
+    final localizations = MaterialLocalizations.of(context);
     if (_controller!.length == 0) {
       return LimitedBox(
         maxWidth: 0.0,
@@ -1957,9 +1972,7 @@ class _VerticalTabBarState extends State<VerticalTabBar> {
           WidgetStateMouseCursor.clickable.resolve(selectedState);
 
       final WidgetStateProperty<Color?> defaultOverlay =
-          WidgetStateProperty.resolveWith<Color?>((
-            Set<WidgetState> states,
-          ) {
+          WidgetStateProperty.resolveWith<Color?>((Set<WidgetState> states) {
             final Set<WidgetState> effectiveStates = selectedState.toSet()
               ..addAll(states);
             return _defaults.overlayColor?.resolve(effectiveStates);
@@ -1988,7 +2001,24 @@ class _VerticalTabBarState extends State<VerticalTabBar> {
             _defaults.splashBorderRadius,
         child: Padding(
           padding: EdgeInsets.only(left: widget.indicatorWeight),
-          child: wrappedTabs[index],
+          child: Semantics(
+            // This has to be wrapped above the Stack to override any role set by the child.
+            role: SemanticsRole.tab,
+            child: Stack(
+              children: <Widget>[
+                wrappedTabs[index],
+                Semantics(
+                  selected: index == _currentIndex,
+                  label: kIsWeb
+                      ? null
+                      : localizations.tabLabel(
+                          tabIndex: index + 1,
+                          tabCount: tabCount,
+                        ),
+                ),
+              ],
+            ),
+          ),
         ),
       );
       wrappedTabs[index] = MergeSemantics(child: wrappedTabs[index]);
@@ -2132,7 +2162,7 @@ class _TabsDefaultsM2 extends TabBarThemeData {
 // dart format off
 class _TabsPrimaryDefaultsM3 extends TabBarThemeData {
   _TabsPrimaryDefaultsM3(this.context, this.isScrollable)
-      : super(indicatorSize: TabBarIndicatorSize.label);
+    : super(indicatorSize: TabBarIndicatorSize.label);
 
   final BuildContext context;
   late final ColorScheme _colors = Theme.of(context).colorScheme;
@@ -2167,24 +2197,24 @@ class _TabsPrimaryDefaultsM3 extends TabBarThemeData {
     return WidgetStateProperty.resolveWith((Set<WidgetState> states) {
       if (states.contains(WidgetState.selected)) {
         if (states.contains(WidgetState.pressed)) {
-          return _colors.primary.withValues(alpha:0.1);
+          return _colors.primary.withValues(alpha: 0.1);
         }
         if (states.contains(WidgetState.hovered)) {
-          return _colors.primary.withValues(alpha:0.08);
+          return _colors.primary.withValues(alpha: 0.08);
         }
         if (states.contains(WidgetState.focused)) {
-          return _colors.primary.withValues(alpha:0.1);
+          return _colors.primary.withValues(alpha: 0.1);
         }
         return null;
       }
       if (states.contains(WidgetState.pressed)) {
-        return _colors.primary.withValues(alpha:0.1);
+        return _colors.primary.withValues(alpha: 0.1);
       }
       if (states.contains(WidgetState.hovered)) {
-        return _colors.onSurface.withValues(alpha:0.08);
+        return _colors.onSurface.withValues(alpha: 0.08);
       }
       if (states.contains(WidgetState.focused)) {
-        return _colors.onSurface.withValues(alpha:0.1);
+        return _colors.onSurface.withValues(alpha: 0.1);
       }
       return null;
     });
@@ -2199,7 +2229,7 @@ class _TabsPrimaryDefaultsM3 extends TabBarThemeData {
   static double indicatorWeight(TabBarIndicatorSize indicatorSize) {
     return switch (indicatorSize) {
       TabBarIndicatorSize.label => 3.0,
-      TabBarIndicatorSize.tab   => 2.0,
+      TabBarIndicatorSize.tab => 2.0,
     };
   }
 
@@ -2211,7 +2241,7 @@ class _TabsPrimaryDefaultsM3 extends TabBarThemeData {
 
 class _TabsSecondaryDefaultsM3 extends TabBarThemeData {
   _TabsSecondaryDefaultsM3(this.context, this.isScrollable)
-      : super(indicatorSize: TabBarIndicatorSize.tab);
+    : super(indicatorSize: TabBarIndicatorSize.tab);
 
   final BuildContext context;
   late final ColorScheme _colors = Theme.of(context).colorScheme;
@@ -2246,24 +2276,24 @@ class _TabsSecondaryDefaultsM3 extends TabBarThemeData {
     return WidgetStateProperty.resolveWith((Set<WidgetState> states) {
       if (states.contains(WidgetState.selected)) {
         if (states.contains(WidgetState.pressed)) {
-          return _colors.onSurface.withValues(alpha:0.1);
+          return _colors.onSurface.withValues(alpha: 0.1);
         }
         if (states.contains(WidgetState.hovered)) {
-          return _colors.onSurface.withValues(alpha:  0.08);
+          return _colors.onSurface.withValues(alpha: 0.08);
         }
         if (states.contains(WidgetState.focused)) {
-          return _colors.onSurface.withValues(alpha:0.1);
+          return _colors.onSurface.withValues(alpha: 0.1);
         }
         return null;
       }
       if (states.contains(WidgetState.pressed)) {
-        return _colors.onSurface.withValues(alpha:0.1);
+        return _colors.onSurface.withValues(alpha: 0.1);
       }
       if (states.contains(WidgetState.hovered)) {
-        return _colors.onSurface.withValues(alpha:0.08);
+        return _colors.onSurface.withValues(alpha: 0.08);
       }
       if (states.contains(WidgetState.focused)) {
-        return _colors.onSurface.withValues(alpha:0.1);
+        return _colors.onSurface.withValues(alpha: 0.1);
       }
       return null;
     });

@@ -20,16 +20,14 @@ class PlDanmaku extends StatefulWidget {
   final bool isPipMode;
   final bool isFullScreen;
   final bool isFileSource;
-  final Size size;
 
   const PlDanmaku({
     super.key,
     required this.cid,
     required this.playerController,
-    this.isPipMode = false,
+    required this.isPipMode,
     required this.isFullScreen,
     required this.isFileSource,
-    required this.size,
   });
 
   @override
@@ -82,6 +80,12 @@ class _PlDanmakuState extends State<PlDanmaku> {
           speed: playerController.playbackSpeed,
         ),
       );
+    }
+    if (widget.cid != oldWidget.cid) {
+      _plDanmakuController.reset(widget.cid);
+      _timeline.reset();
+      _controller?.clear();
+      _onMediaChanged(playerController.dataStatus.value);
     }
   }
 
@@ -202,21 +206,12 @@ class _PlDanmakuState extends State<PlDanmaku> {
       notFullscreen: widget.notFullscreen,
       speed: playerController.playbackSpeed,
     );
-    return Obx(
-      () => AnimatedOpacity(
-        opacity: playerController.enableShowDanmaku.value
-            ? playerController.danmakuOpacity.value
-            : 0,
-        duration: const Duration(milliseconds: 100),
-        child: DanmakuScreen<DanmakuExtra>(
-          createdController: (e) {
-            playerController.danmakuController = _controller = e;
-            _syncClock();
-          },
-          option: option,
-          size: widget.size,
-        ),
-      ),
+    return DanmakuScreen<DanmakuExtra>(
+      createdController: (e) {
+        playerController.danmakuController = _controller = e;
+        _syncClock();
+      },
+      option: option,
     );
   }
 }

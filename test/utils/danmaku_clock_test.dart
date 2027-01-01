@@ -70,17 +70,18 @@ void main() {
     tester,
   ) async {
     final player = _Player();
-    await tester.pumpWidget(
+    Future<void> showVideo(int cid) => tester.pumpWidget(
       MaterialApp(
         home: PlDanmaku(
-          cid: 1,
+          cid: cid,
           playerController: player,
+          isPipMode: false,
           isFullScreen: false,
           isFileSource: false,
-          size: const Size(640, 360),
         ),
       ),
     );
+    await showVideo(1);
     final canvas = player.danmakuController!;
     expect(canvas.running, isFalse);
 
@@ -104,6 +105,11 @@ void main() {
     player.dataStatus.value = DataStatus.loaded;
     await tester.pump();
     expect(canvas.running, isFalse);
+
+    // The same widget state continues with the next video.
+    await showVideo(2);
+    expect(player.danmakuController, same(canvas));
+    expect(canvas.running, isTrue);
 
     await tester.pumpWidget(const SizedBox.shrink());
     expect(player.danmakuController, isNull);

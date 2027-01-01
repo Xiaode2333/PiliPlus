@@ -30,6 +30,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -42,6 +43,7 @@ import 'package:PiliPlus/utils/extension/box_ext.dart';
 import 'package:PiliPlus/utils/extension/native_geometry_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
+import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -51,9 +53,9 @@ import 'package:PiliPlus/utils/playback/latest_request.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:PiliPlus/utils/playback/range_proxy.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -140,8 +142,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   late final RxBool continuePlayInBackground =
       Pref.continuePlayInBackground.obs;
-
-  bool _autoPlay = false;
 
   // 记录历史记录
   int? _aid;
@@ -281,11 +281,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (window == null) return;
 
     isDesktopPip = false;
+    isFullScreen.value = false;
     if (showWindowTitleBar) window.titleBarStyle = .normal;
     window
+      ..aspectRatio = 0
       ..minimumSize = DeviceUtils.desktopMinSize
-      ..bounds = _lastWindowBounds
-      ..aspectRatio = 0;
+      ..bounds = _lastWindowBounds;
     setAlwaysOnTop(false, window: window);
   }
 
@@ -296,6 +297,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isFullScreen.value) return;
 
     isDesktopPip = true;
+    isFullScreen.value = true;
 
     _lastWindowBounds = window.bounds;
 
@@ -413,6 +415,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   // 弹幕相关配置
   late final enableTapDm = PlatformUtils.isMobile && Pref.enableTapDm;
+  late final enableTwoFingerDoubleTapDm =
+      PlatformUtils.isMobile && Pref.enableTwoFingerDoubleTapDm;
   late RuleFilter filters = Pref.danmakuFilterRule;
   // 关联弹幕控制器
   DanmakuController<DanmakuExtra>? danmakuController;
@@ -558,6 +562,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     PlayOwner? playOwner,
   }) {
     _playCallBack = playCallBack;
+    _playOwner = playOwner;
+  }
+
+  static void setPlayOwner(PlayOwner? playOwner) {
     _playOwner = playOwner;
   }
 
@@ -745,7 +753,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         this.width = width;
         this.height = height;
         this.dataSource = dataSource;
-        _autoPlay = autoplay;
         // 初始化数据加载状态
         dataStatus.value = DataStatus.loading;
         // 初始化全屏方向
@@ -778,7 +785,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
         updateDuration(duration ?? _videoPlayerController!.state.duration);
         position.value = buffered.value = seekTo?.inSeconds ?? 0;
-        await _initializePlayer(ownsRequest);
+        await _initializePlayer(autoplay, ownsRequest);
         if (!ownsRequest()) return;
         dataStatus.value = .loaded;
         if (autoFullScreenFlag && autoEnterFullScreen) {
@@ -1025,6 +1032,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               .toStringAsFixed(0),
         },
         'video-rotate': ?rotate?.toString(),
+        // The accelerated transport already sends bounded ranges. Plain FFmpeg
+        // needs them for Akamai, which rejects open-ended Range requests.
+        if (!accelerate &&
+            !isLive &&
+            dataSource is NetworkSource &&
+            VideoUtils.needsAkamaiBoundedRange(
+              dataSource.videoSource,
+              dataSource.audioSource,
+              onlyAudio: onlyPlayAudio.value,
+            ))
+          'stream-lavf-o': 'request_size=4194304',
       };
 
       if (audio != null && audio.isNotEmpty) {
@@ -1082,7 +1100,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // 开始播放
-  Future<void> _initializePlayer(bool Function() ownsRequest) async {
+  Future<void> _initializePlayer(
+    bool autoplay,
+    bool Function() ownsRequest,
+  ) async {
     if (!ownsRequest()) return;
     // 设置倍速
     if (_videoPlayerController != null) {
@@ -1095,9 +1116,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _initVideoFit();
 
     // 自动播放
-    if (_autoPlay) {
-      _startupTrace?.mark('play_requested');
-      playIfExists();
+    if (autoplay) {
+      play();
     }
   }
 
@@ -1483,16 +1503,38 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  bool get isCompleted =>
-      videoPlayerController!.state.completed ||
-      durationInMilliseconds - positionInMilliseconds <= 50;
+  bool get isCompleted {
+    // The overlay can rebuild before the native player exists or after disposal.
+    final player = _videoPlayerController;
+    if (player == null || player.disposed) return false;
+    return player.state.completed ||
+        (durationInMilliseconds > 0 &&
+            durationInMilliseconds - player.state.position.inMilliseconds <=
+                50);
+  }
+
+  void toggleDanmaku() {
+    final newVal = !enableShowDanmakuAdaptive.value;
+    enableShowDanmakuAdaptive.value = newVal;
+    if (!tempPlayerConf) {
+      setting.put(
+        isLive
+            ? SettingBoxKey.enableShowLiveDanmaku
+            : SettingBoxKey.enableShowDanmaku,
+        newVal,
+      );
+    }
+  }
 
   // 双击播放、暂停
   Future<void> onDoubleTapCenter() async {
+    final player = _videoPlayerController;
+    if (player == null || player.disposed) return;
     if (!isLive && isCompleted) {
-      await videoPlayerController!.seek(Duration.zero);
-      await videoPlayerController!.play();
-    } else if (videoPlayerController!.state.playing) {
+      await player.seek(Duration.zero);
+      if (_videoPlayerController != player || player.disposed) return;
+      await player.play();
+    } else if (player.state.playing) {
       await pause();
     } else {
       await play(hideControls: false);
@@ -1576,7 +1618,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   double screenRatio = 0.0;
   bool isManualFS = true;
   late final FullScreenMode mode = Pref.fullScreenMode;
-  late final horizontalScreen = Pref.horizontalScreen;
+  late final horizontalScreen = GlobalData().horizontalScreen;
   late final removeSafeArea = Pref.removeSafeArea;
 
   Future<void>? changeOrientation({
@@ -1935,28 +1977,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             },
             child: GestureDetector(
               onTap: save,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: min(MediaQuery.widthOf(context) / 3, 350),
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          width: 5,
-                          color: ColorScheme.of(context).surface,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(5),
-                        child: RawImage(image: image),
-                      ),
-                    ),
-                  ),
-                ),
+              child: ScreenshotLayout(
+                color: ColorScheme.of(context).onInverseSurface,
+                child: RawImage(image: image),
               ),
             ),
           );

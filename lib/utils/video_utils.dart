@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:PiliPlus/common/constants.dart';
+import 'package:PiliPlus/http/browser_ua.dart';
+import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
@@ -11,9 +14,12 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/playback/cdn_probe.dart';
 import 'package:PiliPlus/utils/playback/cdn_history.dart';
 import 'package:PiliPlus/utils/storage.dart';
-import 'package:PiliPlus/http/browser_ua.dart';
-import 'package:PiliPlus/http/constants.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+
+(String userAgent, String? referer) playerHeaders(bool grpc) {
+  if (grpc) return const (Constants.userAgentApp, null);
+  return const (BrowserUa.pc, HttpString.baseUrl);
+}
 
 abstract final class VideoUtils {
   static CDNService cdnService = Pref.defaultCDNService;
@@ -23,12 +29,31 @@ abstract final class VideoUtils {
   static const _proxyTf = 'proxy-tf-all-ws.bilivideo.com';
 
   static final _mirrorRegex = RegExp(
-    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)/upgcxcode',
+    r'^https?://(?:upos-\w+-(?!302)\w+|(?:upos|proxy)-tf-[^/]+)\.(?:bilivideo|akamaized)\.(?:com|net)(?::\d{1,5})?/upgcxcode',
   );
 
   static final _mCdnTfRegex = RegExp(
     r'^https?://(?:(?:(?:\d{1,3}\.){3}\d{1,3}|[^/]+\.mcdn\.bilivideo\.(?:com|cn|net))(?:\:\d{1,5})?/v\d/resource)',
   );
+
+  static bool isAkamaiUrl(String url) =>
+      Uri.tryParse(url)?.host == CDNService.akamai.host;
+
+  /// Akamai 节点拒绝开放式 Range 请求（如 bytes=0- 或不带 Range 返回 403），
+  /// 需要让 FFmpeg 使用有界分段请求；该选项对同一条目所有轨道生效，
+  /// 因此仅在实际使用的轨道全部为 Akamai 地址时启用。
+  static bool needsAkamaiBoundedRange(
+    String videoSource,
+    String? audioSource, {
+    bool onlyAudio = false,
+  }) {
+    final useAudioOnly =
+        onlyAudio && audioSource != null && audioSource.isNotEmpty;
+    final video = useAudioOnly ? audioSource : videoSource;
+    final audio = useAudioOnly ? null : audioSource;
+    if (!isAkamaiUrl(video)) return false;
+    return audio == null || audio.isEmpty || isAkamaiUrl(audio);
+  }
 
   static String getCdnUrl(
     Iterable<String> urls, {
@@ -71,9 +96,13 @@ abstract final class VideoUtils {
         } else {
           if (defaultCDNService == CDNService.backupUrl ||
               (isAudio && disableAudioCDN)) {
-            return url;
+            // Keep the signed host, but normalize an explicit port
+            // (e.g. :4483) to 443.
+            return uri.hasPort ? uri.replace(port: 443).toString() : url;
           }
-          return uri.replace(host: defaultCDNService.host).toString();
+          return uri
+              .replace(host: defaultCDNService.host, port: 443)
+              .toString();
         }
       }
 
@@ -112,7 +141,10 @@ abstract final class VideoUtils {
                   queryParameters: {'url': mcdnTf},
                 ).toString()
         : Uri.parse(mcdnUpgcxcode)
-              .replace(host: defaultCDNService.host ?? CDNService.ali.host)
+              .replace(
+                host: defaultCDNService.host ?? CDNService.ali.host,
+                port: 443,
+              )
               .toString();
   }
 
