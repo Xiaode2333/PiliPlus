@@ -212,7 +212,7 @@ mixin BaseAudioController<T>
     assert(player == null, subscriptions = null);
     player = await Player.create(
       configuration: PlayerConfiguration(
-        options: Pref.initBuffer(),
+        options: {...Pref.initBuffer(), ...platformPlayerOptions},
       ),
     );
     // >100% 的音量走 af 增益+限幅，避免直接放大 mpv volume 导致削波

@@ -862,6 +862,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final opt = {
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
+      ...platformPlayerOptions,
     };
     final autosync = Pref.autosync;
     if (autosync != '0') {

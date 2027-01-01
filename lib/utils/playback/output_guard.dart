@@ -4,6 +4,12 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:media_kit/media_kit.dart';
 
+/// The curl backend of the bundled Windows libmpv cannot import the system root
+/// certificates inside the Flutter process, so every direct HTTPS stream fails.
+/// FFmpeg is what the other platforms use, and `stream-lavf-o` needs it too.
+Map<String, String> get platformPlayerOptions =>
+    Platform.isWindows ? const {'curl-enabled': 'no'} : const {};
+
 /// Repairs two states in which mpv keeps playing but one output is missing.
 ///
 /// **Picture.** media_kit resets its size to 0x0 on every open and waits for a
